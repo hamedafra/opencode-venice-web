@@ -22,6 +22,7 @@ import {
 } from './config.mjs'
 import { curlFetch, findCurl, isCloudflareBlock } from './curl.mjs'
 
+const CHAT_PATH = '/api/inference/chat'
 const INFERENCE_PATH = '/api/inference/chat/agents/ad-hoc'
 /** Venice's own agent, which makes images; `paidImagesMode=block` keeps it on free models (docs/PROTOCOL.md §5b). */
 const AGENT_IMAGE_PATH = '/api/inference/chat/agents/venice?paidImagesMode=block'
@@ -266,4 +267,4 @@ export async function probeAccount() {
   return { email: session.email, uid: session.uid, sessionId: session.sessionId }
 }
 
-export { AGENT_IMAGE_PATH, INFERENCE_PATH }
+export { AGENT_IMAGE_PATH, CHAT_PATH, INFERENCE_PATH }

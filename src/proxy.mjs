@@ -31,7 +31,7 @@ http.on('request', (req, res) => {
 })
 
 http.listen(port, host, async () => {
-  log(`venice-web proxy on http://${host}:${port}/v1 - ${modelIds.length} free web models`)
+  log(`venice-web proxy on http://${host}:${port}/v1 - ${modelIds.length} web models`)
   log(`session: ${sessionFile}`)
   const session = await loadSession().catch((error) => {
     warn('could not read the session:', error.message)

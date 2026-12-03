@@ -27,19 +27,21 @@ const configPath = path.resolve(
 
 const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {}
 
+const creditProviderID = `${providerID}-credit`
+
 if (args.includes('--remove')) {
   delete config.provider?.[providerID]
-  if (String(config.model ?? '').startsWith(`${providerID}/`)) delete config.model
-  if (String(config.small_model ?? '').startsWith(`${providerID}/`)) delete config.small_model
+  delete config.provider?.[creditProviderID]
+  if (String(config.model ?? '').startsWith(`${providerID}/`) || String(config.model ?? '').startsWith(`${creditProviderID}/`)) {
+    delete config.model
+  }
+  if (String(config.small_model ?? '').startsWith(`${providerID}/`) || String(config.small_model ?? '').startsWith(`${creditProviderID}/`)) {
+    delete config.small_model
+  }
 } else {
-  config.$schema ??= 'https://opencode.ai/config.json'
-  config.provider ??= {}
-  config.provider[providerID] = {
-    name: 'Venice Web (unlimited)',
-    npm: '@ai-sdk/openai-compatible',
-    options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: providerID },
-    models: Object.fromEntries(
-      Object.entries(MODELS).map(([id, model]) => [
+  const buildModels = (entries) =>
+    Object.fromEntries(
+      entries.map(([id, model]) => [
         id,
         {
           name: model.name,
@@ -50,7 +52,24 @@ if (args.includes('--remove')) {
           limit: { context: model.context, output: model.output },
         },
       ]),
-    ),
+    )
+
+  const freeEntries = Object.entries(MODELS).filter(([, model]) => !model.credit)
+  const creditEntries = Object.entries(MODELS).filter(([, model]) => model.credit)
+
+  config.$schema ??= 'https://opencode.ai/config.json'
+  config.provider ??= {}
+  config.provider[providerID] = {
+    name: 'Venice Web',
+    npm: '@ai-sdk/openai-compatible',
+    options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: providerID },
+    models: buildModels(freeEntries),
+  }
+  config.provider[creditProviderID] = {
+    name: 'Venice Web - Credit',
+    npm: '@ai-sdk/openai-compatible',
+    options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: providerID },
+    models: buildModels(creditEntries),
   }
   if (args.includes('--default')) {
     config.model = `${providerID}/${DEFAULT_MODEL}`

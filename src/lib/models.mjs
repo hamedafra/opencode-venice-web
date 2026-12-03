@@ -1,56 +1,145 @@
 /**
- * Models that venice.ai serves over the web on every plan, i.e. the models the
- * web catalogue flags as `usesCredits: false`. A Pro/Max subscription is
- * unlimited for these in the web chat, and the web inference endpoint does not
- * bill them to the API balance - which is the whole point of this proxy.
- *
- * Models that DO cost credits are deliberately left out: on the agent endpoint
- * Venice may silently route them to a free model anyway, so advertising them
- * would be misleading.
- *
- * `reasoning: true` marks models that emit reasoning deltas. `context`/`output`
- * are the web catalogue limits, used to build the OpenCode model config.
- * `vision: true` marks models measured to answer about an attached image
- * (docs/PROTOCOL.md §2b); OpenCode only sends images to those.
+ * All active text models from venice.ai web catalogue:
+ * - Free models first (`credit: false`, no credits spent on web/Pro plan)
+ * - Paid credit models next (`credit: true`, labeled `(credit)`)
  */
 export const MODELS = {
-  'deepseek-v4-1-flash-free': { name: 'DeepSeek V4.1 Flash Uncensored (web)', context: 524288, output: 32768, reasoning: true, vision: true },
-  'qwen-3-8-27b': { name: 'Qwen 3.8 27B (web)', context: 262144, output: 65536, reasoning: true, vision: true },
-  'qwen3-6-27b': { name: 'Qwen 3.6 27B (web)', context: 256000, output: 65536, reasoning: true, vision: true },
-  'qwen3-5-35b-a3b': { name: 'Qwen 3.5 35B A3B (web)', context: 256000, output: 16384, reasoning: true, vision: true },
-  'zai-org-glm-5.2': { name: 'GLM 5.2 (web)', context: 1000000, output: 131072, reasoning: true, vision: true },
-  'zai-org-glm-4.6': { name: 'GLM 4.6 (web)', context: 198000, output: 16384, reasoning: false, vision: true },
-  'venice-uncensored-1-2': { name: 'Venice Uncensored 1.2 (web)', context: 128000, output: 8192, reasoning: false, vision: true },
-  'google-gemma-4-31b-it': { name: 'Gemma 4 31B Instruct (web)', context: 256000, output: 8192, reasoning: true, vision: true },
-  'google-gemma-4-26b-a4b-it': { name: 'Gemma 4 26B A4B Instruct (web)', context: 256000, output: 8192, reasoning: true, vision: true },
-  'gemma4-uncensored': { name: 'Gemma 4 Uncensored (web)', context: 256000, output: 8192, reasoning: false, vision: true },
-  'aion-labs-aion-3-0': { name: 'Aion 3.0 (web)', context: 128000, output: 32768, reasoning: true, vision: true },
-  'aion-labs-aion-3-0-mini': { name: 'Aion 3.0 Mini (web)', context: 128000, output: 32768, reasoning: true, vision: true },
-  'deepseek-ai-DeepSeek-V3.2': { name: 'DeepSeek V3.2 (web)', context: 160000, output: 32768, reasoning: true, vision: true },
-  'e2ee-qwen3-8-27b': { name: 'Qwen 3.8 27B TEE (web)', context: 262144, output: 8192, reasoning: true, vision: true },
-  'e2ee-gpt-oss-120b-p': { name: 'GPT OSS 120B TEE (web)', context: 128000, output: 32768, reasoning: true, vision: true },
-  'e2ee-qwen3-6-35b-a3b': { name: 'Qwen 3.6 35B A3B FP8 TEE (web)', context: 32000, output: 4096, reasoning: true, vision: true },
-  'e2ee-gemma-4-26b-a4b-uncensored-p': { name: 'Gemma 4 26B A4B Uncensored TEE (web)', context: 64000, output: 4096, reasoning: false, vision: true },
-  'e2ee-qwen-2-5-7b-p': { name: 'Qwen 2.5 7B TEE (web)', context: 32000, output: 4096, reasoning: false, vision: true },
-  'e2ee-qwen3-vl-30b-a3b-p': { name: 'Qwen3 VL 30B A3B TEE (web)', context: 128000, output: 4096, reasoning: false, vision: true },
+  // --- Free models (usesCredits: false) ---
+  "z-ai-glm-5-3-flash": { name: "GLM 5.3 Flash (web)", context: 1048576, output: 131072, reasoning: true, vision: true, credit: false },
+  "deepseek-v4-1-flash": { name: "DeepSeek V4.1 Flash (1017) (web)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: false },
+  "deepseek-v4-1-flash-uncensored": { name: "DeepSeek V4.1 Flash Uncensored (web)", context: 524288, output: 131072, reasoning: true, vision: true, credit: false },
+  "zai-org-glm-5.2": { name: "GLM 5.2 (web)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: false },
+  "olafangensan-glm-4.7-flash-heretic": { name: "GLM 4.7 Flash Heretic (web)", context: 200000, output: 24000, reasoning: true, vision: true, credit: false },
+  "zai-org-glm-4.7-app": { name: "GLM 4.7 (web)", context: 198000, output: 16384, reasoning: false, vision: true, credit: false },
+  "venice-uncensored-1-2": { name: "Venice Uncensored 1.2 (web)", context: 128000, output: 8192, reasoning: false, vision: true, credit: false },
+  "venice-uncensored-role-play": { name: "Venice Role Play Uncensored (web)", context: 128000, output: 4096, reasoning: false, vision: true, credit: false },
+  "qwen-3-8-27b": { name: "Qwen 3.8 27B (web)", context: 262144, output: 65536, reasoning: true, vision: true, credit: false },
+  "qwen3-6-27b": { name: "Qwen 3.6 27B (web)", context: 256000, output: 65536, reasoning: true, vision: true, credit: false },
+  "qwen3-5-35b-a3b": { name: "Qwen 3.5 35B A3B (web)", context: 256000, output: 16384, reasoning: true, vision: true, credit: false },
+  "qwen3-vl-235b-a22b": { name: "Qwen3 VL 235B (web)", context: 128000, output: 16384, reasoning: false, vision: true, credit: false },
+  "qwen3-coder-480b-a35b-instruct-turbo": { name: "Qwen 3 Coder 480B Turbo (web)", context: 256000, output: 65536, reasoning: false, vision: true, credit: false },
+  "google-gemma-4-26b-a4b-it": { name: "Google Gemma 4 26B A4B Instruct (web)", context: 256000, output: 8192, reasoning: true, vision: true, credit: false },
+  "google-gemma-4-31b-it": { name: "Google Gemma 4 31B Instruct (web)", context: 256000, output: 16384, reasoning: true, vision: true, credit: false },
+  "deepseek-ai-DeepSeek-V3.2": { name: "DeepSeek V3.2 (web)", context: 160000, output: 32768, reasoning: true, vision: true, credit: false },
+  "aion-labs-aion-3-0": { name: "Aion 3.0 (web)", context: 128000, output: 32768, reasoning: true, vision: true, credit: false },
+  "aion-labs-aion-3-0-mini": { name: "Aion 3.0 Mini (web)", context: 128000, output: 32768, reasoning: true, vision: true, credit: false },
+  "nvidia-nemotron-3-5-lightning-30b-a3b": { name: "NVIDIA Nemotron 3.5 Lightning 30B (web)", context: 262144, output: 32768, reasoning: true, vision: true, credit: false },
+  "e2ee-gemma-4-26b-a4b-uncensored-p": { name: "Gemma 4 26B A4B Uncensored TEE (web)", context: 64000, output: 4096, reasoning: false, vision: true, credit: false },
+  "e2ee-qwen-2-5-7b-p": { name: "Qwen 2.5 7B TEE (web)", context: 32000, output: 4096, reasoning: false, vision: true, credit: false },
+  "e2ee-qwen3-vl-30b-a3b-p": { name: "Qwen3 VL 30B A3B TEE (web)", context: 128000, output: 4096, reasoning: false, vision: true, credit: false },
+  "e2ee-qwen3-6-35b-a3b": { name: "Qwen 3.6 35B A3B FP8 TEE (web)", context: 32000, output: 4096, reasoning: true, vision: true, credit: false },
+  "e2ee-qwen3-8-27b": { name: "Qwen 3.8 27B TEE (web)", context: 262144, output: 8192, reasoning: true, vision: true, credit: false },
+  "nvidia-nemotron-3-ultra-550b-a55b": { name: "NVIDIA Nemotron 3 Ultra (web)", context: 256000, output: 32768, reasoning: true, vision: true, credit: false },
+  "deepseek-v4-1-flash-free": { name: "DeepSeek V4.1 Flash Uncensored Legacy (web)", context: 524288, output: 131072, reasoning: true, vision: true, credit: false },
+
+  // --- Credit models (usesCredits: true) ---
+  "gemini-4-carbon": { name: "Gemini 4 Carbon (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "gemini-4-argon": { name: "Gemini 4 Argon (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "gemini-4-neon": { name: "Gemini 4 Neon (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "gemini-4-hydrogen": { name: "Gemini 4 Hydrogen (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "gemini-3-6-flash": { name: "Gemini 3.6 Flash (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "gemini-3-7-flash": { name: "Gemini 3.7 Flash (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "gemini-3-8-flash": { name: "Gemini 3.8 Flash (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "gemini-3-5-flash-lite": { name: "Gemini 3.5 Flash-Lite (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "z-ai-glm-5-3": { name: "GLM 5.3 (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "z-ai-glm-5-turbo": { name: "GLM 5 Turbo (credit)", context: 200000, output: 32768, reasoning: true, vision: true, credit: true },
+  "z-ai-glm-5v-turbo": { name: "GLM 5V Turbo (credit)", context: 200000, output: 32768, reasoning: true, vision: true, credit: true },
+  "zai-org-glm-4.7-reasoning": { name: "GLM 4.7 Reasoning (credit)", context: 198000, output: 16384, reasoning: true, vision: true, credit: true },
+  "qwen-4-max": { name: "Qwen 4 Max (credit)", context: 262144, output: 65536, reasoning: true, vision: true, credit: true },
+  "qwen-3-8-2-4t-a95b": { name: "Qwen 3.8 2.4T (credit)", context: 262144, output: 65536, reasoning: true, vision: true, credit: true },
+  "qwen-3-8-max": { name: "Qwen 3.8 Max (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "qwen-3-8-flash": { name: "Qwen 3.8 Flash (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "qwen-3-7-max": { name: "Qwen 3.7 Max (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "qwen-3-7-plus": { name: "Qwen 3.7 Plus (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "qwen-3-6-plus": { name: "Qwen 3.6 Plus Uncensored (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "qwen3-5-397b-a17b": { name: "Qwen 3.5 397B (credit)", context: 128000, output: 32768, reasoning: true, vision: true, credit: true },
+  "grok-4-3": { name: "Grok 4.3 (credit)", context: 1000000, output: 32000, reasoning: true, vision: true, credit: true },
+  "grok-4-5": { name: "Grok 4.5 (credit)", context: 500000, output: 32000, reasoning: true, vision: true, credit: true },
+  "grok-4-6": { name: "Grok 4.6 (credit)", context: 500000, output: 200000, reasoning: true, vision: true, credit: true },
+  "grok-4-7": { name: "Grok 4.7 (credit)", context: 500000, output: 200000, reasoning: true, vision: true, credit: true },
+  "grok-4-20": { name: "Grok 4.20 (credit)", context: 2000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "grok-4-20-multi-agent": { name: "Grok 4.20 Multi-Agent (credit)", context: 2000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "gemini-3-1-pro-preview": { name: "Gemini 3.1 Pro Preview (credit)", context: 1000000, output: 32768, reasoning: true, vision: true, credit: true },
+  "gemini-3-5-flash": { name: "Gemini 3.5 Flash (credit)", context: 1000000, output: 65536, reasoning: true, vision: true, credit: true },
+  "gemini-3-flash-preview": { name: "Gemini 3 Flash Preview (credit)", context: 256000, output: 65536, reasoning: true, vision: true, credit: true },
+  "claude-fable-5": { name: "Claude Fable 5 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-fable-5-1": { name: "Claude Fable 5.1 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-fable-5-2": { name: "Claude Fable 5.2 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-opus-5": { name: "Claude Opus 5 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-opus-5-fast": { name: "Claude Opus 5 Fast (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-opus-5-5": { name: "Claude Opus 5.5 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-opus-5-5-fast": { name: "Claude Opus 5.5 Fast (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-opus-4-8": { name: "Claude Opus 4.8 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-opus-4-7": { name: "Claude Opus 4.7 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-opus-4-6": { name: "Claude Opus 4.6 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-sonnet-5": { name: "Claude Sonnet 5 (credit)", context: 1000000, output: 64000, reasoning: true, vision: true, credit: true },
+  "claude-sonnet-5-5": { name: "Claude Sonnet 5.5 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-haiku-5-5": { name: "Claude Haiku 5.5 (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "claude-sonnet-4-6": { name: "Claude Sonnet 4.6 (credit)", context: 1000000, output: 64000, reasoning: true, vision: true, credit: true },
+  "kimi-k3-1-pro": { name: "Kimi K3.1 Pro (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "kimi-k3": { name: "Kimi K3 (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "moonshot.kimi-k2-6": { name: "Kimi K2.6 (credit)", context: 256000, output: 65536, reasoning: true, vision: true, credit: true },
+  "deepseek-v4-pro": { name: "DeepSeek V4 Pro (credit)", context: 1000000, output: 32768, reasoning: true, vision: true, credit: true },
+  "glm-5-3-flash-uncensored": { name: "GLM 5.3 Flash Uncensored (credit)", context: 1048576, output: 131072, reasoning: true, vision: true, credit: true },
+  "deepseek-v4-1-flash-1017-ultrafast": { name: "DeepSeek V4.1 Flash 1017 Ultrafast (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "seed-2-1-turbo": { name: "Seed 2.1 Turbo (credit)", context: 256000, output: 65536, reasoning: true, vision: true, credit: true },
+  "deepseek-v4-pro-0813": { name: "DeepSeek V4 Pro 0813 (credit)", context: 1000000, output: 262144, reasoning: true, vision: true, credit: true },
+  "deepseek-v4-flash-0731-fast": { name: "DeepSeek V4 Flash 0731 Fast (credit)", context: 1000000, output: 32768, reasoning: true, vision: true, credit: true },
+  "aion-labs-aion-3-5": { name: "Aion 3.5 (credit)", context: 262144, output: 32768, reasoning: true, vision: true, credit: true },
+  "aion-labs-aion-3-5-mini": { name: "Aion 3.5 Mini (credit)", context: 262144, output: 32768, reasoning: true, vision: true, credit: true },
+  "abliteration-abliterated-model-large-v2": { name: "Abliterated Large V2 (credit)", context: 1000000, output: 32768, reasoning: true, vision: true, credit: true },
+  "abliteration-abliterated-model-large-flash": { name: "Abliterated Large Flash (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "muse-wonder": { name: "Muse Wonder (credit)", context: 1048576, output: 131072, reasoning: true, vision: true, credit: true },
+  "muse-spark-open": { name: "Muse Spark Open (credit)", context: 1048576, output: 131072, reasoning: true, vision: true, credit: true },
+  "openai-gpt-52": { name: "GPT-5.2 (credit)", context: 256000, output: 65536, reasoning: true, vision: true, credit: true },
+  "openai-gpt-54": { name: "GPT-5.4 (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "openai-gpt-54-pro": { name: "GPT-5.4 Pro (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-54-mini": { name: "GPT-5.4 Mini (credit)", context: 400000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-55": { name: "GPT-5.5 (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "openai-gpt-55-pro": { name: "GPT-5.5 Pro (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-56-luna": { name: "GPT-5.6 Luna (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-56-luna-pro": { name: "GPT-5.6 Luna Pro (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-56-terra": { name: "GPT-5.6 Terra (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-56-terra-pro": { name: "GPT-5.6 Terra Pro (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-56-sol": { name: "GPT-5.6 Sol (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-56-sol-pro": { name: "GPT-5.6 Sol Pro (credit)", context: 1000000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-6-astra": { name: "GPT-6 Astra (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-6-astra-pro": { name: "GPT-6 Astra Pro (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-6-luna": { name: "GPT-6 Luna (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-6-sol": { name: "GPT-6 Sol (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-61-sol": { name: "GPT-6.1 Sol (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-61-sol-ultrafast": { name: "GPT-6.1 Sol Ultrafast (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-61-terra": { name: "GPT-6.1 Terra (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-62-astra": { name: "GPT-6.2 Astra (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-62-astra-pro": { name: "GPT-6.2 Astra Pro (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-62-sol": { name: "GPT-6.2 Sol (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-62-sol-pro": { name: "GPT-6.2 Sol Pro (credit)", context: 1050000, output: 128000, reasoning: true, vision: true, credit: true },
+  "minimax.m3-preview": { name: "MiniMax M3 Preview (credit)", context: 524288, output: 131072, reasoning: true, vision: true, credit: true },
+  "minimax.m3-1-flash-preview": { name: "MiniMax M3.1 Flash (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "minimax.m4": { name: "MiniMax M4 (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "amazon-ergo-1-0": { name: "Amazon Ergo 1.0 (credit)", context: 1048568, output: 131072, reasoning: true, vision: true, credit: true },
+  "nvidia-nemotron-3-5-super-vl-120b-a12b": { name: "NVIDIA Nemotron 3.5 Super VL 120B (credit)", context: 262144, output: 32768, reasoning: true, vision: true, credit: true },
+  "e2ee-glm-5-3-p": { name: "GLM 5.3 TEE (credit)", context: 1000000, output: 32768, reasoning: true, vision: true, credit: true },
+  "e2ee-kimi-k3-1-pro-p": { name: "Kimi K3.1 Pro TEE (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "e2ee-deepseek-v4-1-flash-1017": { name: "DeepSeek V4.1 Flash 1017 TEE (credit)", context: 1000000, output: 8192, reasoning: true, vision: true, credit: true },
+  "e2ee-deepseek-v4-1-flash-1017-abliterated": { name: "DeepSeek V4.1 Flash 1017 Abliterated TEE (credit)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: true },
+  "e2ee-glm-5-3-flash": { name: "GLM 5.3 Flash TEE (credit)", context: 1000000, output: 32768, reasoning: true, vision: true, credit: true },
+  "hy4": { name: "Hy4 (credit)", context: 1048576, output: 64000, reasoning: true, vision: true, credit: true },
+  "claude-opus-45": { name: "Claude Opus 4.5 (credit)", context: 198000, output: 32768, reasoning: true, vision: true, credit: true },
+  "deepseek-v4-flash-0731": { name: "DeepSeek V4 Flash 0731 (credit)", context: 1000000, output: 32768, reasoning: true, vision: true, credit: true },
+  "openai-gpt-53-codex": { name: "GPT-5.3 Codex (credit)", context: 400000, output: 128000, reasoning: true, vision: true, credit: true },
+  "openai-gpt-4o-2024-11-20": { name: "GPT-4o (credit)", context: 128000, output: 16384, reasoning: false, vision: true, credit: true },
+  "openai-gpt-4o-mini-2024-07-18": { name: "GPT-4o Mini (credit)", context: 128000, output: 16384, reasoning: false, vision: true, credit: true },
 }
 
 /** Default model, used by the installer and `sync --default`. */
-export const DEFAULT_MODEL = 'deepseek-v4-1-flash-free'
+export const DEFAULT_MODEL = 'z-ai-glm-5-3-flash'
 
 /** Cheap model for titles/summaries. */
 export const DEFAULT_SMALL_MODEL = 'qwen3-5-35b-a3b'
 
 export const modelIds = Object.keys(MODELS)
 
-/**
- * Image models that are free (`GET /api/app/models`, section `image`,
- * `usesCredits: false`) *and* that Venice's agent actually runs. The catalogue
- * also lists `stable-diffusion-3.5-rev2`, `lustify-sdxl` and `lustify-v8` as
- * free, but the agent's `generate_image` tool rejects them and falls back to
- * another model ("isn't available", checked 2026-11-16), so they are left out.
- * Images run on the agent route with `paidImagesMode=block` (docs/PROTOCOL.md §5b).
- */
 export const IMAGE_MODELS = {
   'z-image-turbo': { name: 'Z-Image Turbo' },
   chroma: { name: 'Chroma' },
@@ -59,7 +148,6 @@ export const IMAGE_MODELS = {
 
 export const DEFAULT_IMAGE_MODEL = 'z-image-turbo'
 
-/** Free image *editing* models (the catalogue's `inpaint` section). */
 export const EDIT_MODELS = {
   'firered-image-edit': { name: 'FireRed' },
   'qwen-edit-uncensored': { name: 'Qwen Edit Uncensored' },

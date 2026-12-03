@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { collectStream } from '../src/lib/server.mjs'
-import { NATIVE_CALL_REMINDER, preferAnswer, serverLoopMessage, shouldRetry } from '../src/lib/emulate.mjs'
+import { collectPlainChatStream, collectStream } from '../src/lib/server.mjs'
+import { NATIVE_CALL_REMINDER, parseNativeCalls, preferAnswer, serverLoopMessage, shouldRetry, toPlainChatRequest } from '../src/lib/emulate.mjs'
 
 const sse = (events, { close = true } = {}) => {
   const text = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
@@ -79,4 +79,63 @@ test('preferAnswer: any real reply beats a stopped loop', () => {
   const answer = { content: 'Toplam 20', tool_calls: null, sawEnvelope: true }
   assert.equal(preferAnswer(answer, serverLoopMessage()), true)
   assert.equal(preferAnswer(serverLoopMessage(), answer), false)
+})
+
+const ndjson = (lines) =>
+  new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(lines.map((l) => JSON.stringify(l)).join('\n') + '\n'))
+      controller.close()
+    },
+  })
+
+test('collectPlainChatStream parses NDJSON reasoning, content, and servingModelId', async () => {
+  const body = ndjson([
+    { kind: 'meta', servingModelId: 'zai-org-glm-5.2', servingModelName: 'GLM 5.2' },
+    { kind: 'content', content: '', reasoning_content: 'thinking...' },
+    { kind: 'content', content: '{"content":"ok","status":"done","tool_calls":[]}', reasoning_content: '' },
+  ])
+  const yielded = []
+  const gen = collectPlainChatStream(body, mapping, chunk)
+  let step
+  while (!(step = await gen.next()).done) yielded.push(step.value)
+  assert.equal(step.value.terminal, true)
+  assert.equal(step.value.servingModelId, 'zai-org-glm-5.2')
+  assert.equal(step.value.reasoning, 'thinking...')
+  assert.equal(step.value.text, '{"content":"ok","status":"done","tool_calls":[]}')
+  assert.equal(step.value.serverLoop, false)
+  assert.deepEqual(yielded, [{ delta: { reasoning_content: 'thinking...' } }])
+})
+
+test('toPlainChatRequest disables Venice system prompt and merges consecutive same-role messages', () => {
+  const req = toPlainChatRequest(
+    {
+      modelId: 'z-ai-glm-5-3-flash',
+      systemPrompt: { instructions: 'sys' },
+      messages: [
+        { role: 'user', content: [{ type: 'output_text', text: 'hello' }] },
+        { role: 'user', content: [{ type: 'output_text', text: '(format reminder) reply JSON' }] },
+      ],
+      reasoningMode: 'adaptive',
+    },
+    { userId: 'u_1', temperature: 0.2 },
+  )
+  assert.equal(req.modelId, 'z-ai-glm-5-3-flash')
+  assert.equal(req.includeVeniceSystemPrompt, false)
+  assert.equal(req.webEnabled, false)
+  assert.equal(req.reasoning, true)
+  assert.equal(req.temperature, 0.2)
+  assert.equal(req.systemPrompt, 'sys')
+  assert.deepEqual(req.prompt, [{ role: 'user', content: 'hello\n\n(format reminder) reply JSON' }])
+})
+
+test('parseNativeCalls extracts XML <tool_call> blocks', () => {
+  const calls = parseNativeCalls('<tool_call>\n{"name":"shell","arguments":{"command":"ls"}}\n</tool_call>')
+  assert.deepEqual(calls, [{ name: 'shell', arguments: { command: 'ls' } }])
+})
+
+test('shouldRetry skips redundant user-turn retry on credit models when status is done', () => {
+  const msg = { content: 'Done answer', status: 'done', tool_calls: null, sawEnvelope: true }
+  assert.equal(shouldRetry({ message: msg, lastRole: 'user', credit: false }).retry, true)
+  assert.equal(shouldRetry({ message: msg, lastRole: 'user', credit: true }).retry, false)
 })

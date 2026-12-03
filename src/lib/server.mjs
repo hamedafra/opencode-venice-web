@@ -26,13 +26,14 @@ import {
   imageFromBytes,
   imageFromDataUrl,
   sseReader,
+  toPlainChatRequest,
   toVeniceRequest,
   withRetryReminder,
 } from './emulate.mjs'
 import { MODELS } from './models.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
-import { AGENT_IMAGE_PATH, INFERENCE_PATH, SignInError, loadSession, resetSessionCache, upstreamChat } from './venice.mjs'
+import { AGENT_IMAGE_PATH, CHAT_PATH, INFERENCE_PATH, SignInError, loadSession, resetSessionCache, upstreamChat } from './venice.mjs'
 import {
   ImageRequestError,
   agentRequest,
@@ -101,6 +102,7 @@ function modelList() {
       owned_by: providerID,
       name: model.name,
       context_length: model.context,
+      credit: !!model.credit,
     })),
   }
 }
@@ -215,6 +217,130 @@ const STOP = Symbol('stop')
  */
 const SERVER_LOOP_STEPS = 3
 
+/** Incremental newline-delimited JSON parser for `/api/inference/chat`. */
+function ndjsonReader() {
+  const decoder = new TextDecoder()
+  let buffer = ''
+  return {
+    *feed(chunk, done = false) {
+      if (chunk) buffer += decoder.decode(chunk, { stream: true })
+      if (done) buffer += decoder.decode()
+      let idx
+      while ((idx = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, idx).trim()
+        buffer = buffer.slice(idx + 1)
+        if (!line) continue
+        try {
+          yield JSON.parse(line)
+        } catch {
+          /* ignore non-JSON keepalive/noise lines */
+        }
+      }
+      if (done) {
+        const tail = buffer.trim()
+        buffer = ''
+        if (tail) {
+          try {
+            yield JSON.parse(tail)
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    },
+  }
+}
+
+/**
+ * Reads a `/api/inference/chat` NDJSON stream to completion. This endpoint runs
+ * no Venice server-side agent loop (zero "Tool not found" loops) and serves both
+ * free and credit models directly with separate `content` and `reasoning_content`.
+ */
+export async function* collectPlainChatStream(upstreamBody, mapping, chunk) {
+  const reader = upstreamBody.getReader()
+  const stream = ndjsonReader()
+  const state = {
+    text: '',
+    answer: '',
+    reasoning: '',
+    terminal: false,
+    chunks: [],
+    steps: new Set(),
+    nativeTools: new Set(),
+    serverLoop: false,
+    servingModelId: null,
+    events: {},
+  }
+  let sawEvent = false
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      for (const event of stream.feed(value, done)) {
+        if (!event || typeof event !== 'object') continue
+        sawEvent = true
+        if (debug) state.events[event.kind ?? 'unknown'] = (state.events[event.kind ?? 'unknown'] ?? 0) + 1
+        if (event.error) {
+          throw new Error(event.error?.message ?? (typeof event.error === 'string' ? event.error : JSON.stringify(event.error)))
+        }
+        if (event.kind === 'meta') {
+          if (typeof event.servingModelId === 'string' && event.servingModelId) {
+            state.servingModelId = event.servingModelId
+          }
+          continue
+        }
+        if (event.kind === 'content') {
+          if (typeof event.reasoning_content === 'string' && event.reasoning_content) {
+            state.reasoning += event.reasoning_content
+            yield chunk({ reasoning_content: event.reasoning_content })
+          }
+          if (typeof event.content === 'string' && event.content) {
+            if (mapping.emulatedTools) state.text += event.content
+            else {
+              state.answer += event.content
+              yield chunk({ content: event.content })
+            }
+          }
+          continue
+        }
+        if (event.kind === 'reasoning' || event.kind === 'thinking') {
+          const r = event.content ?? event.reasoning ?? event.thinking ?? ''
+          if (typeof r === 'string' && r) {
+            state.reasoning += r
+            yield chunk({ reasoning_content: r })
+          }
+        }
+      }
+      if (done) break
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  if (sawEvent) state.terminal = true
+  return state
+}
+
+/**
+ * Sends a chat request to Venice: uses plain `/api/inference/chat` for text/tool
+ * turns (no Venice agent loop, no "Tool not found", real model routing for all
+ * free + credit models) and `/api/inference/chat/agents/ad-hoc` when images are
+ * attached or if the plain chat route rejects a model with 400/404.
+ */
+async function sendChat(veniceRequest, { signal, images = [], temperature, topP } = {}) {
+  if (!images.length) {
+    const session = await loadSession().catch(() => null)
+    const plainBody = toPlainChatRequest(veniceRequest, { userId: session?.uid ?? '', temperature, topP })
+    const response = await upstreamChat(plainBody, CHAT_PATH, signal)
+    if (response.ok || (response.status !== 400 && response.status !== 404)) {
+      return { response, mode: 'plain' }
+    }
+    const errText = await response.text().catch(() => '')
+    warn(`  ~ ${CHAT_PATH} returned HTTP ${response.status} for ${veniceRequest.modelId}, falling back to agent route: ${preview(errText, 120)}`)
+  }
+  const response = await upstreamChat(veniceRequest, INFERENCE_PATH, signal, images)
+  return { response, mode: 'agent' }
+}
+
 /**
  * Asks the judge whether a reply without tool calls may end the turn. Any
  * failure (network, timeout, an unreadable verdict) returns `null`, which keeps
@@ -224,17 +350,18 @@ async function askJudge(body, message, signal) {
   const model = judgeModel || body.model
   const timeout = AbortSignal.timeout(judgeTimeoutMs)
   try {
-    const response = await upstreamChat(
-      buildJudgeRequest(body, message, model),
-      INFERENCE_PATH,
-      signal ? AbortSignal.any([signal, timeout]) : timeout,
-    )
+    const { response, mode } = await sendChat(buildJudgeRequest(body, message, model), {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
     if (!response.ok) {
       await response.body?.cancel()
       warn(`  ~ judge: HTTP ${response.status}, keeping the reply`)
       return null
     }
-    const collected = collectStream(response.body, { emulatedTools: true }, () => null)
+    const collected =
+      mode === 'plain'
+        ? collectPlainChatStream(response.body, { emulatedTools: true }, () => null)
+        : collectStream(response.body, { emulatedTools: true }, () => null)
     let step
     do step = await collected.next()
     while (!step.done)
@@ -253,10 +380,10 @@ async function askJudge(body, message, signal) {
  * Reliability: an empty reply, prose instead of the envelope, an envelope that
  * cannot be read, a tool call the agent cannot execute, `status: continue`
  * without a tool call, and a turn the judge says ended too early all get another
- * upstream attempt (free on the web plan). `preferAnswer()` decides whether the
- * retry replaces the first answer, so a retry can never blank out a good reply.
+ * upstream attempt. `preferAnswer()` decides whether the retry replaces the
+ * first answer, so a retry can never blank out a good reply.
  */
-async function* openaiChunks(body, mapping, upstreamBody, signal) {
+async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agent' } = {}) {
   const id = `chatcmpl-${randomUUID().replaceAll('-', '')}`
   const created = Math.floor(Date.now() / 1000)
   const chunk = (delta, finish = null, extra = {}) => ({
@@ -270,8 +397,15 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
   yield chunk({ role: 'assistant', content: '' })
 
-  let state = yield* collectStream(upstreamBody, mapping, chunk, { stopServerLoop: mapping.emulatedTools })
+  let state =
+    mode === 'plain'
+      ? yield* collectPlainChatStream(upstreamBody, mapping, chunk)
+      : yield* collectStream(upstreamBody, mapping, chunk, { stopServerLoop: mapping.emulatedTools })
+  if (state.servingModelId && state.servingModelId !== body.model && body.model !== 'deepseek-v4-1-flash-free') {
+    warn(`  ~ requested ${body.model}, Venice served ${state.servingModelId}`)
+  }
   let message = null
+  const isCredit = !!MODELS[body.model]?.credit
 
   if (mapping.emulatedTools) {
     const available = [...mapping.toolNames]
@@ -298,14 +432,8 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     let judged = 0
     let formatRetries = 0
 
-    // Up to two extra attempts while the reply is unhelpful. Every trigger is
-    // structural (see shouldRetry); a reply that ends the turn right after a tool
-    // result is checked by the judge instead. The two budgets are separate: when
-    // they were shared, two format retries used everything up and the answer the
-    // last retry produced reached the user without the judge ever seeing it
-    // (a made-up "the tools all returned Tool not found", 2026-11-05).
     for (;;) {
-      let decision = shouldRetry({ message, lastRole: last?.role, available })
+      let decision = shouldRetry({ message, lastRole: last?.role, available, credit: isCredit })
       if (decision.judge) {
         if (!judgeEnabled || judged >= 2) break
         judged++
@@ -319,12 +447,20 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       log(`  ~ ${decision.reason}, retrying...`)
       try {
         // the retry resends the same image parts, so their bytes go along again
-        const retryResponse = await upstreamChat(withRetryReminder(mapping.request, decision.reminder), INFERENCE_PATH, signal, mapping.images)
+        const { response: retryResponse, mode: retryMode } = await sendChat(withRetryReminder(mapping.request, decision.reminder), {
+          signal,
+          images: mapping.images,
+          temperature: body.temperature,
+          topP: body.top_p,
+        })
         if (!retryResponse.ok) break
         // the last allowed retry runs to the end, so the turn always gets an answer
-        const retryState = yield* collectStream(retryResponse.body, mapping, chunk, {
-          stopServerLoop: formatRetries < 2,
-        })
+        const retryState =
+          retryMode === 'plain'
+            ? yield* collectPlainChatStream(retryResponse.body, mapping, chunk)
+            : yield* collectStream(retryResponse.body, mapping, chunk, {
+                stopServerLoop: formatRetries < 2,
+              })
         const retryMessage = read(retryState.text, retryState)
         if (preferAnswer(retryMessage, message, { replaceAnswer: decision.replaceAnswer })) {
           state = retryState
@@ -337,6 +473,16 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       } catch (error) {
         warn('  ~ retry failed:', error.message)
         break
+      }
+    }
+
+    // Never forward unknown/unexecutable tool calls to the client after retries are exhausted.
+    if (message.tool_calls && mapping.toolNames.size) {
+      const valid = message.tool_calls.filter((call) => mapping.toolNames.has(call.function?.name))
+      if (valid.length !== message.tool_calls.length) {
+        const dropped = message.tool_calls.filter((call) => !mapping.toolNames.has(call.function?.name)).map((call) => call.function?.name)
+        warn(`  ~ dropped unknown tool call(s): ${dropped.join(', ')}`)
+        message.tool_calls = valid.length ? valid : null
       }
     }
 
@@ -546,8 +692,14 @@ async function handleChat(req, res) {
   req.on('aborted', () => abort.abort())
 
   let upstream
+  let mode = 'agent'
   try {
-    upstream = await upstreamChat(mapping.request, INFERENCE_PATH, abort.signal, mapping.images)
+    ;({ response: upstream, mode } = await sendChat(mapping.request, {
+      signal: abort.signal,
+      images: mapping.images,
+      temperature: body.temperature,
+      topP: body.top_p,
+    }))
   } catch (error) {
     return openaiError(res, error instanceof SignInError || error.signIn ? 401 : 502, error.message)
   }
@@ -557,7 +709,7 @@ async function handleChat(req, res) {
     return openaiError(res, upstream.status, `${apiBase} responded HTTP ${upstream.status}: ${text.slice(0, 400)}`)
   }
 
-  const chunks = openaiChunks(body, mapping, upstream.body, abort.signal)
+  const chunks = openaiChunks(body, mapping, upstream.body, abort.signal, { mode })
 
   if (body.stream === false) {
     const message = { role: 'assistant', content: '' }

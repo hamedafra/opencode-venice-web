@@ -12,7 +12,7 @@
  *  2. The reply is newline delimited SSE (with `event:`/`data:` frames). We
  *     convert deltas into OpenAI streaming chunks.
  */
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { MODELS } from './models.mjs'
 import { readLenient } from './lenient-json.mjs'
 import { repairJsonControlChars } from './sanitize.mjs'
@@ -151,7 +151,7 @@ export const EMPTY_MARKER = '(empty reply)'
  * @param {{ message: {tool_calls: unknown[]|null, content: string, sawEnvelope: boolean, brokenEnvelope?: boolean, status?: string, problems?: string[]}, lastRole?: string, available?: string[] }} input
  * @returns {{ retry: boolean, reason?: string, reminder?: string, judge?: boolean }}
  */
-export function shouldRetry({ message, lastRole, available = [] }) {
+export function shouldRetry({ message, lastRole, available = [], credit = false }) {
   if (message.serverLoop) return { retry: true, reason: 'venice tool loop', reminder: NATIVE_CALL_REMINDER }
   if (isEmptyAnswer(message) && !message.brokenEnvelope) {
     return { retry: true, reason: 'empty reply', reminder: EMPTY_RETRY_REMINDER }
@@ -173,6 +173,7 @@ export function shouldRetry({ message, lastRole, available = [] }) {
   }
   if (lastRole === 'user') {
     if (message.status === 'ask') return { retry: false }
+    if (credit && message.status === 'done') return { retry: false }
     return { retry: true, reason: 'envelope without tool calls', reminder: RETRY_REMINDER }
   }
   // After a tool result: done, ask, or no status at all. Only a reader of the
@@ -204,7 +205,12 @@ export function preferAnswer(candidate, current, { replaceAnswer = false } = {})
   if (candidateOk !== currentOk) return candidateOk
   if (candidate.tool_calls && !current?.tool_calls) return true
   if (!candidate.tool_calls && current?.tool_calls) return false
-  if (candidate.tool_calls && current?.tool_calls) return false
+  if (candidate.tool_calls && current?.tool_calls) {
+    const candidateProblems = candidate.problems?.length ?? 0
+    const currentProblems = current?.problems?.length ?? 0
+    if (candidateProblems !== currentProblems) return candidateProblems < currentProblems
+    return false
+  }
   const candidateText = (candidate.content ?? '').trim()
   const currentText = (current?.content ?? '').trim()
   if (candidateText && !currentText) return true
@@ -331,9 +337,74 @@ const TOOL_ALIASES = {
 
 /** Resolves an invented tool name to an available one, or returns it unchanged. */
 export function normalizeToolName(name, available) {
-  if (available?.has(name)) return name
-  const target = TOOL_ALIASES[name]
-  return target && available?.has(target) ? target : name
+  if (typeof name !== 'string' || !available?.size) return name
+  const candidate = name.trim().replace(/^["'`]+|["'`]+$/g, '').replace(/^(?:tools|functions)\./, '')
+  if (available.has(candidate)) return candidate
+  const lower = candidate.toLowerCase()
+  for (const tool of available) if (tool.toLowerCase() === lower) return tool
+  const alias = TOOL_ALIASES[candidate] ?? TOOL_ALIASES[lower]
+  if (alias && available.has(alias)) return alias
+  let best = null
+  let score = Infinity
+  for (const tool of available) {
+    const d = editDistance(lower, tool.toLowerCase())
+    if (d < score) { score = d; best = tool }
+  }
+  if (best && score <= Math.max(1, Math.floor(lower.length / 3))) return best
+  return candidate
+}
+
+/** Plain Levenshtein distance, for near-miss tool names. */
+export function editDistance(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i]
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+    }
+    prev = row
+  }
+  return prev[b.length]
+}
+
+/**
+ * Repairs a mangled `arguments` value: truncated JSON gets its brackets closed,
+ * a bare string becomes the object it was meant to be, junk becomes `{}`.
+ */
+export function repairCallArguments(call) {
+  const fn = call?.function
+  if (!fn) return
+  if (fn.arguments && typeof fn.arguments === 'object' && !Array.isArray(fn.arguments)) return
+  if (typeof fn.arguments !== 'string' || !fn.arguments.trim()) { fn.arguments = {}; return }
+  const attempt = (text) => {
+    try {
+      const value = parseLoose(text)
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+    } catch { return null }
+  }
+  const raw = fn.arguments.trim()
+  let value = attempt(raw)
+  if (!value) {
+    let fixed = raw
+    const stack = []
+    let inString = false
+    let escaped = false
+    for (const char of fixed) {
+      if (inString) {
+        if (escaped) escaped = false
+        else if (char === '\\') escaped = true
+        else if (char === '"') inString = false
+        continue
+      }
+      if (char === '"') inString = true
+      else if (char === '{' || char === '[') stack.push(char)
+      else if (char === '}' || char === ']') stack.pop()
+    }
+    if (inString) fixed += '"'
+    while (stack.length) fixed += stack.pop() === '{' ? '}' : ']'
+    value = attempt(fixed)
+  }
+  fn.arguments = JSON.stringify(value ?? {})
 }
 
 /**
@@ -548,6 +619,51 @@ export function toVeniceRequest(body) {
 }
 
 /**
+ * Converts an internal Venice agent-shaped request into the plain chat payload
+ * accepted by `POST /api/inference/chat`. That endpoint has no Venice server-side
+ * agent loop (so no "Tool not found" interceptions or 3k-token Venice system prompt)
+ * and serves every free and credit model directly without silent fallback.
+ */
+export function toPlainChatRequest(veniceRequest, { userId = '', temperature, topP } = {}) {
+  // `/api/inference/chat` expects alternating user/assistant turns; consecutive
+  // same-role messages (e.g., tool results + format/retry reminders) must be
+  // merged so earlier user turns are never dropped.
+  const prompt = []
+  for (const message of veniceRequest.messages ?? []) {
+    const content = (message.content ?? [])
+      .filter((part) => typeof part?.text === 'string')
+      .map((part) => part.text)
+      .join('')
+    if (!content) continue
+    const prev = prompt[prompt.length - 1]
+    if (prev && prev.role === message.role) {
+      prev.content += `\n\n${content}`
+    } else {
+      prompt.push({ role: message.role, content })
+    }
+  }
+  const body = {
+    clientProcessingTime: 0,
+    conversationType: 'text',
+    includeVeniceSystemPrompt: false,
+    isCharacter: false,
+    modelId: veniceRequest.modelId,
+    prompt,
+    reasoning: veniceRequest.reasoningMode !== 'disabled',
+    requestId: randomBytes(4).toString('base64url'),
+    simpleMode: false,
+    systemPrompt: veniceRequest.systemPrompt?.instructions ?? '',
+    userId: userId || '',
+    webEnabled: false,
+    webScrapeEnabled: false,
+    xSearchEnabled: false,
+  }
+  if (typeof temperature === 'number' && Number.isFinite(temperature)) body.temperature = temperature
+  if (typeof topP === 'number' && Number.isFinite(topP)) body.topP = topP
+  return body
+}
+
+/**
  * Same request, with the retry reminder appended as a **user** message.
  *
  * The channel matters: a trailing user message is obeyed far more reliably than
@@ -654,9 +770,12 @@ export function stripToolMarkup(text) {
     .trim()
 }
 
+const XML_TOOL_CALL = /<\s*tool_call\s*>([\s\S]*?)<\/\s*tool_call\s*>/giu
+
 /**
- * Tool calls written in DeepSeek's native markup instead of the envelope. Only
- * complete `invoke` blocks count; a half-written tail is just stripped.
+ * Tool calls written in DeepSeek's native markup (`｜DSML｜invoke`) or XML
+ * `<tool_call>{"name":...,"arguments":...}</tool_call>` instead of the envelope.
+ * Only complete blocks count; a half-written tail is just stripped.
  */
 export function parseNativeCalls(text) {
   const calls = []
@@ -675,6 +794,31 @@ export function parseNativeCalls(text) {
       args[key] = value
     }
     calls.push({ name, arguments: args })
+  }
+  for (const [, inner] of (text ?? '').matchAll(XML_TOOL_CALL)) {
+    const trimmed = inner.trim()
+    const start = trimmed.indexOf('{')
+    if (start < 0) continue
+    const end = scanObject(trimmed, start)
+    const slice = end > 0 ? trimmed.slice(start, end) : trimmed.slice(start)
+    let parsed = parseLoose(slice)
+    if (!parsed) {
+      try {
+        parsed = readLenient(slice, 0).value
+      } catch {
+        parsed = null
+      }
+    }
+    if (!isPlainObject(parsed)) continue
+    if (Array.isArray(parsed.tool_calls)) {
+      for (const entry of parsed.tool_calls) {
+        if (isPlainObject(entry) && typeof entry.name === 'string') {
+          calls.push({ name: entry.name, arguments: entry.arguments ?? {} })
+        }
+      }
+    } else if (typeof parsed.name === 'string') {
+      calls.push({ name: parsed.name, arguments: parsed.arguments ?? {} })
+    }
   }
   return calls
 }
@@ -1034,6 +1178,7 @@ export function inspectCalls(message, schemas) {
   if (!message.tool_calls || !schemas?.size) return renames
   const available = new Set(schemas.keys())
   for (const call of message.tool_calls) {
+    repairCallArguments(call)
     const original = call.function.name
     const name = normalizeToolName(original, available)
     if (name !== original) {
