@@ -14,13 +14,15 @@ import {
   attestationTtlMs,
   clerkBase,
   clerkVersion,
+  cloudflareRetries,
+  cloudflareRetryDelayMs,
   middlefaceVersion,
   requestTimeoutMs,
   sessionFile,
   tokenRefreshSkewMs,
   transport,
 } from './config.mjs'
-import { curlFetch, findCurl, isCloudflareBlock } from './curl.mjs'
+import { curlFetch, findCurl, isCloudflareBlock, retryCloudflareBlock } from './curl.mjs'
 
 const CHAT_PATH = '/api/inference/chat'
 const INFERENCE_PATH = '/api/inference/chat/agents/ad-hoc'
@@ -89,36 +91,47 @@ export function transportFor(url) {
 export async function veneziaFetch(url, init = {}) {
   assertDestination(url)
   const session = await loadSession()
-  const headers = new Headers(init.headers)
-  headers.set('user-agent', session.userAgent)
-  headers.set('origin', 'https://venice.ai')
-  headers.set('referer', 'https://venice.ai/')
-  headers.set('cookie', `__client=${session.client}`)
-
   const signal = init.signal ?? AbortSignal.timeout(requestTimeoutMs)
   const client = transportFor(url)
-  const response =
-    client === 'curl'
-      ? await curlFetch(url, { method: init.method, headers, body: init.body, signal })
-      : await fetch(url, { ...init, headers, redirect: 'error', signal })
 
-  // Clerk rotates __client while it is used; keep the newer value.
-  const rotated = response.headers.getSetCookie().find((cookie) => cookie.startsWith('__client='))
-  if (rotated) {
-    const value = rotated.slice('__client='.length).split(';')[0]
-    if (value && value !== session.client) {
-      session.client = value
-      await saveSession()
+  const send = async () => {
+    const headers = new Headers(init.headers)
+    headers.set('user-agent', session.userAgent)
+    headers.set('origin', 'https://venice.ai')
+    headers.set('referer', 'https://venice.ai/')
+    headers.set('cookie', `__client=${session.client}`)
+
+    const response =
+      client === 'curl'
+        ? await curlFetch(url, { method: init.method, headers, body: init.body, signal })
+        : await fetch(url, { ...init, headers, redirect: 'error', signal })
+
+    // Clerk rotates __client while it is used; keep the newer value.
+    const rotated = response.headers.getSetCookie().find((cookie) => cookie.startsWith('__client='))
+    if (rotated) {
+      const value = rotated.slice('__client='.length).split(';')[0]
+      if (value && value !== session.client) {
+        session.client = value
+        await saveSession()
+      }
     }
+    return response
   }
+
+  // A block on curl (or on Clerk) is often a one-off and the next request passes;
+  // Node fetch on the inference host is blocked every time, so it is not retried.
+  const transient = client === 'curl' || new URL(url).origin === clerkBase
+  const retries = transient ? cloudflareRetries : 0
+  const response = await retryCloudflareBlock(send, { retries, delayMs: cloudflareRetryDelayMs, signal })
 
   if (isCloudflareBlock(response.status, response.headers)) {
     await response.body?.cancel()
+    const tries = retries ? ` (${retries + 1} attempts)` : ''
     const hint =
       client === 'curl'
         ? 'refresh the cookies (login command)'
         : 'Node fetch is blocked on this route; install curl or set VENICE_WEB_TRANSPORT=curl'
-    throw new SignInError(`Venice asked for a Cloudflare challenge (${client}); ${hint}`)
+    throw new SignInError(`Venice asked for a Cloudflare challenge (${client})${tries}; ${hint}`)
   }
 
   return response

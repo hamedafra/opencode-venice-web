@@ -48,7 +48,8 @@ browser cookie jar                     your machine                Venice
   Cloudflare rejects the stock OpenSSL ClientHello and nothing else about the request, so `tlsArgsFor()` adds `--tlsv1.3` when `curl --version` names OpenSSL as the backend in use and adds nothing otherwise. `VENICE_WEB_CURL_TLS_ARGS` replaces that choice (space separated, empty for none) in case the rule moves. A TLS-impersonating npm client (`wreq-js`) was proposed for this and is not needed.
 
   Headers never go on the command line, where `ps` would show the bearer token: they are written to a `0600` file in a fresh `0700` directory just before curl starts (`-H @file`) and removed once the response head arrives. The file holds nothing `session.json` does not already store with the same mode. They used to go over `/dev/fd/3`, which works on macOS only: Node's extra stdio pipes are sockets, Linux cannot reopen a socket through `/proc/self/fd/N`, and curl exited with code 26 before sending anything.
-* If a request still gets challenged, the proxy raises a `SignInError` which surfaces as **HTTP 401** with a "refresh the cookies" message.
+* A single block is often transient: the session is fine and the same request passes a moment later. `veneziaFetch()` therefore sends a blocked curl (or Clerk) request again, up to `VENICE_WEB_CF_RETRIES` times (default 2) with a growing pause (`VENICE_WEB_CF_RETRY_DELAY`, default 750 ms, then twice that). Node fetch on the inference host is blocked every time and is not retried.
+* If a request is still challenged after that, the proxy raises a `SignInError` which surfaces as **HTTP 401** with a "refresh the cookies" message.
 
 Session discovery (`GET /v1/client`) yields the active session id and account. It picks the session matching the stored `uid` when several exist.
 

@@ -37,6 +37,8 @@ launchctl kickstart -k gui/$(id -u)/ai.opencode.venice-web   # macOS: restart th
 systemctl --user restart ai.opencode.venice-web               # Linux
 ```
 
+A one-off Cloudflare block is retried automatically (`VENICE_WEB_CF_RETRIES`, default 2), so this message only shows up when every attempt was blocked. If it still appears now and then while the next request works, raise `VENICE_WEB_CF_RETRIES` or `VENICE_WEB_CF_RETRY_DELAY` (milliseconds, default 750) and restart the proxy.
+
 If the message says `(fetch)`, the request went through Node's own HTTP client, which Cloudflare blocks on the inference route. Install `curl` (or point `VENICE_WEB_CURL` at one) and leave `VENICE_WEB_TRANSPORT` unset. If it says `(curl)` and fresh cookies do not help, read `docs/PROTOCOL.md` §1: Venice may have changed what its Cloudflare rule looks at. On Linux the proxy already asks an OpenSSL curl for TLS 1.3 only, which is what gets it past the rule today; if that stops working, try `VENICE_WEB_CURL_TLS_ARGS="--tls-max 1.2"` (also measured to pass) and restart the proxy.
 
 `curl exited with code 26` ("error encountered when reading a file") on Linux means an old copy of the proxy that passed headers over `/dev/fd/3`; update it.

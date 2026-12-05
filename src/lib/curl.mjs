@@ -27,6 +27,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 let curlPath
 let curlVersion = ''
@@ -79,6 +80,24 @@ export function curlTlsArgs() {
 export function isCloudflareBlock(status, headers) {
   if (status !== 403) return false
   return headers.get('cf-mitigated') === 'challenge' || !!headers.get('content-type')?.includes('text/html')
+}
+
+/**
+ * Calls `send()` and, while the answer is a Cloudflare block page, discards it
+ * and calls `send()` again, up to `retries` more times. The pause grows with
+ * every attempt (`delayMs`, `2 * delayMs`, ...) and ends early when `signal`
+ * aborts. Returns the last response, blocked or not, so the caller decides
+ * what a block that persists means. `send` must build a fresh request each
+ * time (a request body is a string or a buffer here, so it can be sent again).
+ */
+export async function retryCloudflareBlock(send, { retries = 0, delayMs = 0, signal } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const response = await send()
+    if (attempt >= retries || !isCloudflareBlock(response.status, response.headers)) return response
+    await response.body?.cancel()
+    if (delayMs > 0) await sleep(delayMs * (attempt + 1), undefined, { signal })
+    else signal?.throwIfAborted()
+  }
 }
 
 /** Header lines for `curl -H @file`. `Headers` rejects CR/LF, the replace is a second guard. */

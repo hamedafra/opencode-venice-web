@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { curlFetch, findCurl, headerLines, isCloudflareBlock, parseHead, tlsArgsFor, writeHeaderFile } from '../src/lib/curl.mjs'
+import { curlFetch, findCurl, headerLines, isCloudflareBlock, parseHead, retryCloudflareBlock, tlsArgsFor, writeHeaderFile } from '../src/lib/curl.mjs'
 
 test('headerLines leaves the user agent to -A and disables Expect', () => {
   const lines = headerLines({ 'User-Agent': 'UA', Authorization: 'Bearer t', 'content-type': 'application/json' })
@@ -41,6 +41,47 @@ test('isCloudflareBlock spots the html block page and the challenge header only 
   assert.equal(isCloudflareBlock(403, new Headers({ 'cf-mitigated': 'challenge' })), true)
   assert.equal(isCloudflareBlock(403, new Headers({ 'content-type': 'application/json' })), false)
   assert.equal(isCloudflareBlock(200, new Headers({ 'content-type': 'text/html' })), false)
+})
+
+const blocked = () => new Response('<html>Attention Required!</html>', { status: 403, headers: { 'content-type': 'text/html' } })
+const answer = () => new Response('event: x\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+
+test('retryCloudflareBlock sends again after a one-off block', async () => {
+  const replies = [blocked(), answer()]
+  let calls = 0
+  const response = await retryCloudflareBlock(async () => replies[calls++], { retries: 2 })
+  assert.equal(calls, 2)
+  assert.equal(response.status, 200)
+})
+
+test('retryCloudflareBlock gives up after the retries and returns the block', async () => {
+  let calls = 0
+  const response = await retryCloudflareBlock(async () => (calls++, blocked()), { retries: 2 })
+  assert.equal(calls, 3)
+  assert.equal(isCloudflareBlock(response.status, response.headers), true)
+})
+
+test('retryCloudflareBlock leaves other answers alone', async () => {
+  for (const reply of [answer, () => new Response('{}', { status: 401 }), () => new Response('{}', { status: 403 })]) {
+    let calls = 0
+    await retryCloudflareBlock(async () => (calls++, reply()), { retries: 2 })
+    assert.equal(calls, 1)
+  }
+})
+
+test('retryCloudflareBlock does not retry when retries is 0', async () => {
+  let calls = 0
+  await retryCloudflareBlock(async () => (calls++, blocked()), { retries: 0 })
+  assert.equal(calls, 1)
+})
+
+test('retryCloudflareBlock stops waiting when the signal aborts', async () => {
+  const abort = new AbortController()
+  let calls = 0
+  const pending = retryCloudflareBlock(async () => (calls++, blocked()), { retries: 2, delayMs: 60_000, signal: abort.signal })
+  abort.abort(new Error('client went away'))
+  await assert.rejects(pending, /client went away|aborted/)
+  assert.equal(calls, 1)
 })
 
 test('writeHeaderFile writes a private file and removes it', async () => {

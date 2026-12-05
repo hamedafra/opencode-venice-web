@@ -58,6 +58,15 @@ export const dumpFile = process.env.VENICE_WEB_DUMP
 export const transport = process.env.VENICE_WEB_TRANSPORT ?? 'auto'
 
 /**
+ * Cloudflare sometimes answers a single request with its block page while the
+ * session is fine and the very next request goes through. Such a request is
+ * sent again this many times (with a short, growing pause) before the proxy
+ * reports the challenge. `0` turns the retry off.
+ */
+export const cloudflareRetries = Math.max(0, Number(process.env.VENICE_WEB_CF_RETRIES ?? 2) || 0)
+export const cloudflareRetryDelayMs = Math.max(0, Number(process.env.VENICE_WEB_CF_RETRY_DELAY ?? 750) || 0)
+
+/**
  * The judge: a second model call that decides whether a reply without tool
  * calls may end the turn (see emulate.mjs `buildJudgeRequest`). `VENICE_WEB_JUDGE=0`
  * turns it off; `VENICE_WEB_JUDGE_MODEL` picks the model (an empty value means the

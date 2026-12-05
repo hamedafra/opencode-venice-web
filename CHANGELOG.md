@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A one-off Cloudflare block no longer ends the request.** Cloudflare
+  sometimes answers a single curl request with its block page while the session
+  is valid, and the proxy reported "Venice asked for a Cloudflare challenge
+  (curl); refresh the cookies" although a plain retry worked. Blocked requests
+  are now sent again up to twice with a short pause before the error is
+  reported (`VENICE_WEB_CF_RETRIES`, `VENICE_WEB_CF_RETRY_DELAY`).
+
 - **Image generation and editing**: `POST /v1/images/generations` and
   `POST /v1/images/edits` in OpenAI's shape, on the free web models
   (`z-image-turbo`, `chroma`, `wai-illu`; edits on `firered-image-edit`,
