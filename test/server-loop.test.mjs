@@ -115,6 +115,17 @@ test('collectPlainChatStream parses NDJSON reasoning, content, and servingModelI
   assert.equal(step.value.text, '{"content":"ok","status":"done","tool_calls":[]}')
   assert.equal(step.value.serverLoop, false)
   assert.deepEqual(yielded, [{ delta: { reasoning_content: 'thinking...' } }])
+
+  // Suppressing reasoning on retries (`() => null`) must not yield null chunks
+  const silentYielded = []
+  const gen2 = collectPlainChatStream(
+    ndjson([{ kind: 'content', content: '', reasoning_content: 'retry thought' }]),
+    mapping,
+    () => null,
+  )
+  let step2
+  while (!(step2 = await gen2.next()).done) silentYielded.push(step2.value)
+  assert.deepEqual(silentYielded, [])
 })
 
 test('toPlainChatRequest disables Venice system prompt and merges consecutive same-role messages', () => {

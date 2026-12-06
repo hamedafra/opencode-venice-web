@@ -315,6 +315,7 @@ export async function* openaiChunksToAnthropicSSE(chunks, { model, inputTokens =
   }
 
   for await (const part of chunks) {
+    if (!part) continue
     if (part.usage?.completion_tokens != null) outputTokens = part.usage.completion_tokens
     const choice = part.choices?.[0]
     if (!choice) continue
@@ -403,6 +404,7 @@ export async function openaiChunksToAnthropicMessage(chunks, { model, inputToken
   let outputTokens = 0
 
   for await (const part of chunks) {
+    if (!part) continue
     if (part.usage?.completion_tokens != null) outputTokens = part.usage.completion_tokens
     const choice = part.choices?.[0]
     if (!choice) continue

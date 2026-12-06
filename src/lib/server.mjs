@@ -298,13 +298,15 @@ export async function* collectPlainChatStream(upstreamBody, mapping, chunk) {
         if (event.kind === 'content') {
           if (typeof event.reasoning_content === 'string' && event.reasoning_content) {
             state.reasoning += event.reasoning_content
-            yield chunk({ reasoning_content: event.reasoning_content })
+            const out = chunk({ reasoning_content: event.reasoning_content })
+            if (out) yield out
           }
           if (typeof event.content === 'string' && event.content) {
             if (mapping.emulatedTools) state.text += event.content
             else {
               state.answer += event.content
-              yield chunk({ content: event.content })
+              const out = chunk({ content: event.content })
+              if (out) yield out
             }
           }
           continue
@@ -313,7 +315,8 @@ export async function* collectPlainChatStream(upstreamBody, mapping, chunk) {
           const r = event.content ?? event.reasoning ?? event.thinking ?? ''
           if (typeof r === 'string' && r) {
             state.reasoning += r
-            yield chunk({ reasoning_content: r })
+            const out = chunk({ reasoning_content: r })
+            if (out) yield out
           }
         }
       }
