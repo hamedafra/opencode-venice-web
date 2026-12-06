@@ -523,6 +523,53 @@ function safeJson(value) {
   }
 }
 
+const trimText = (text, max) => {
+  if (typeof text !== 'string') return undefined
+  const clean = text.replace(/\s+/g, ' ').trim()
+  if (!clean) return undefined
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
+}
+
+function compactSchema(schema, depth = 0) {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema) || depth > 5) return schema
+  const out = {}
+  if (schema.type !== undefined) out.type = schema.type
+  if (Array.isArray(schema.enum)) out.enum = schema.enum
+  if (Array.isArray(schema.required) && schema.required.length) out.required = schema.required
+  if (depth > 0) {
+    const desc = trimText(schema.description, 60)
+    if (desc) out.description = desc
+  }
+  if (schema.properties && typeof schema.properties === 'object') {
+    out.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([k, v]) => [k, compactSchema(v, depth + 1)]),
+    )
+  }
+  if (schema.items) out.items = compactSchema(schema.items, depth + 1)
+  if (typeof schema.additionalProperties === 'boolean') out.additionalProperties = schema.additionalProperties
+  return out
+}
+
+/**
+ * Serializes tool definitions for `Available tools:`. Small lists go through
+ * verbatim; large tool sets (e.g. Claude Desktop Cowork's 38 tools = ~70 KB)
+ * have verbose prose descriptions trimmed while preserving every tool name,
+ * parameter type, enum, and `required` field.
+ */
+export function serializeToolsForPrompt(tools, threshold = 12_000) {
+  const fns = tools.map((tool) => tool.function)
+  const raw = JSON.stringify(fns)
+  if (raw.length <= threshold) return raw
+  const compact = fns.map((fn) => {
+    const entry = { name: fn.name }
+    const desc = trimText(fn.description, 140)
+    if (desc) entry.description = desc
+    if (fn.parameters) entry.parameters = compactSchema(fn.parameters, 0)
+    return entry
+  })
+  return JSON.stringify(compact)
+}
+
 /**
  * Builds the upstream request.
  *
@@ -617,7 +664,7 @@ export function toVeniceRequest(body) {
 
   if (tools.length) {
     instructions.push(
-      `${TOOL_PROMPT}\nTool choice: ${JSON.stringify(choice)}.\nAvailable tools:\n${JSON.stringify(tools.map((tool) => tool.function))}`,
+      `${TOOL_PROMPT}\nTool choice: ${JSON.stringify(choice)}.\nAvailable tools:\n${serializeToolsForPrompt(tools)}`,
     )
     const last = messages[messages.length - 1]
     const lastText = last?.content?.find((part) => part.type === 'output_text')?.text

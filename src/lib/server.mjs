@@ -330,13 +330,43 @@ export async function* collectPlainChatStream(upstreamBody, mapping, chunk) {
 }
 
 /**
- * Sends a chat request to Venice: uses plain `/api/inference/chat` for text/tool
- * turns (no Venice agent loop, no "Tool not found", real model routing for all
- * free + credit models) and `/api/inference/chat/agents/ad-hoc` when images are
- * attached or if the plain chat route rejects a model with 400/404.
+ * Models that `/api/inference/chat/agents/ad-hoc` serves natively (without
+ * silent fallback) with full 524K–1M context. Venice's plain `/api/inference/chat`
+ * route silently drops older prompt messages on large requests (~25 KB+), so
+ * large-context requests for these models automatically use `INFERENCE_PATH`.
+ */
+const AD_HOC_NATIVE_MODELS = new Set([
+  'deepseek-v4-1-flash',
+  'z-ai-glm-5-3-flash',
+  'deepseek-v4-1-flash-uncensored',
+  'deepseek-v4-1-flash-free',
+])
+const PLAIN_CHAT_MAX_CHARS = 24_000
+
+function requestChars(veniceRequest) {
+  let total = (veniceRequest.systemPrompt?.instructions ?? '').length
+  for (const m of veniceRequest.messages ?? []) {
+    for (const part of m.content ?? []) {
+      if (typeof part?.text === 'string') total += part.text.length
+    }
+  }
+  return total
+}
+
+/**
+ * Sends a chat request to Venice:
+ * - Small/normal text turns use `/api/inference/chat` (no Venice agent loop,
+ *   real model routing for all 123 free + credit models).
+ * - Large-context turns (>24 KB) on ad-hoc-native models (`deepseek-v4-1-flash`,
+ *   `z-ai-glm-5-3-flash`, `deepseek-v4-1-flash-uncensored`) use `INFERENCE_PATH`
+ *   so Venice preserves the full 524K–1M context instead of silently truncating
+ *   earlier conversation history.
+ * - Image turns always use `INFERENCE_PATH` (multipart vision).
  */
 async function sendChat(veniceRequest, { signal, images = [], temperature, topP } = {}) {
-  if (!images.length) {
+  const useAdHocForContext =
+    !images.length && AD_HOC_NATIVE_MODELS.has(veniceRequest.modelId) && requestChars(veniceRequest) > PLAIN_CHAT_MAX_CHARS
+  if (!images.length && !useAdHocForContext) {
     const session = await loadSession().catch(() => null)
     const plainBody = toPlainChatRequest(veniceRequest, { userId: session?.uid ?? '', temperature, topP })
     const response = await upstreamChat(plainBody, CHAT_PATH, signal)
@@ -461,11 +491,12 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
       if (!decision.retry) break
       if (!decision.reason.startsWith('judge:') && formatRetries++ >= maxFormatRetries) break
 
-      log(`  ~ ${decision.reason}, retrying${decision.disableReasoning ? ' (reasoning off)' : ''}...`)
+      const disableReasoning = Boolean(decision.disableReasoning || decision.reason === 'venice tool loop')
+      log(`  ~ ${decision.reason}, retrying${disableReasoning ? ' (reasoning off)' : ''}...`)
       try {
         // the retry resends the same image parts, so their bytes go along again
         let retryRequest = withRetryReminder(mapping.request, decision.reminder)
-        if (decision.disableReasoning) retryRequest = { ...retryRequest, reasoningMode: 'disabled' }
+        if (disableReasoning) retryRequest = { ...retryRequest, reasoningMode: 'disabled' }
         const { response: retryResponse, mode: retryMode } = await sendChat(retryRequest, {
           signal,
           images: mapping.images,

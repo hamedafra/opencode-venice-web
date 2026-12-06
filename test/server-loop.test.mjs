@@ -8,6 +8,7 @@ import {
   dedupeCalls,
   parseNativeCalls,
   preferAnswer,
+  serializeToolsForPrompt,
   serverLoopMessage,
   shouldRetry,
   toPlainChatRequest,
@@ -198,4 +199,30 @@ test('dedupeCalls collapses repeated AskUserQuestion calls to one and drops exac
   assert.equal(out[0].function.name, 'Read')
   assert.equal(out[1].function.name, 'AskUserQuestion')
   assert.equal(out[1].function.arguments, '{"q":"v3"}')
+})
+
+test('serializeToolsForPrompt compacts huge tool lists while preserving schema fields', () => {
+  const hugeTools = Array.from({ length: 30 }, (_, i) => ({
+    type: 'function',
+    function: {
+      name: `tool_${i}`,
+      description: `Tool ${i} does something. ` + 'Very long boilerplate docs. '.repeat(40),
+      parameters: {
+        type: 'object',
+        properties: {
+          arg1: { type: 'string', description: 'Verbose parameter description. '.repeat(20) },
+          mode: { type: 'string', enum: ['fast', 'full'] },
+        },
+        required: ['arg1'],
+      },
+    },
+  }))
+  const raw = JSON.stringify(hugeTools.map((t) => t.function))
+  const compact = serializeToolsForPrompt(hugeTools)
+  assert.ok(compact.length < raw.length / 4, `expected >4x reduction: ${compact.length} vs ${raw.length}`)
+  const parsed = JSON.parse(compact)
+  assert.equal(parsed.length, 30)
+  assert.equal(parsed[0].name, 'tool_0')
+  assert.deepEqual(parsed[0].parameters.required, ['arg1'])
+  assert.deepEqual(parsed[0].parameters.properties.mode.enum, ['fast', 'full'])
 })
