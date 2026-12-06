@@ -31,7 +31,7 @@ import {
   withRetryReminder,
 } from './emulate.mjs'
 import { MODELS } from './models.mjs'
-import { anthropicToOpenAI, openaiChunksToAnthropicMessage, openaiChunksToAnthropicSSE, sseFrame } from './anthropic.mjs'
+import { anthropicModelList, anthropicToOpenAI, openaiChunksToAnthropicMessage, openaiChunksToAnthropicSSE, sseFrame } from './anthropic.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
 import { AGENT_IMAGE_PATH, CHAT_PATH, INFERENCE_PATH, SignInError, loadSession, resetSessionCache, upstreamChat } from './venice.mjs'
@@ -442,6 +442,12 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
 
     for (;;) {
       let decision = shouldRetry({ message, lastRole: last?.role, available, credit: isCredit })
+      // On a user turn where the model already answered with `status: "done"` (e.g.
+      // a greeting or direct question), consult the fast free judge first instead
+      // of blindly retrying 3 times and repeating the thinking block.
+      if (decision.reason === 'envelope without tool calls' && message.status === 'done' && judgeEnabled && judged === 0) {
+        decision = { retry: false, judge: true }
+      }
       if (decision.judge) {
         if (!judgeEnabled || judged >= 2) break
         judged++
@@ -464,11 +470,13 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
           topP: body.top_p,
         })
         if (!retryResponse.ok) break
+        // Avoid concatenating duplicate retry thinking onto an already-streamed thinking block.
+        const retryChunk = state.reasoning ? () => null : chunk
         // the last allowed retry runs to the end, so the turn always gets an answer
         const retryState =
           retryMode === 'plain'
-            ? yield* collectPlainChatStream(retryResponse.body, mapping, chunk)
-            : yield* collectStream(retryResponse.body, mapping, chunk, {
+            ? yield* collectPlainChatStream(retryResponse.body, mapping, retryChunk)
+            : yield* collectStream(retryResponse.body, mapping, retryChunk, {
                 stopServerLoop: formatRetries < maxFormatRetries,
               })
         const retryMessage = read(retryState.text, retryState)
@@ -875,7 +883,12 @@ export function createServer() {
       }
 
       if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
-        return json(res, 200, modelList())
+        const isAnthropicClient = Boolean(
+          req.headers['anthropic-version'] ||
+            req.headers['x-api-key'] ||
+            /anthropic|claude/i.test(String(req.headers['user-agent'] ?? '')),
+        )
+        return json(res, 200, isAnthropicClient ? anthropicModelList() : modelList())
       }
 
       if (req.method === 'POST' && url.pathname.endsWith('/images/generations')) {

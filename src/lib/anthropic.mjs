@@ -19,14 +19,56 @@ const defaultSmallModel = () => process.env.VENICE_WEB_ANTHROPIC_SMALL_MODEL || 
 const allowCreditClaude = () => process.env.VENICE_WEB_ANTHROPIC_ALLOW_CREDIT === '1'
 
 /**
+ * Prefix used for `/v1/models` responses to Anthropic clients (such as Claude
+ * Desktop Gateway), which filter the model dropdown to IDs starting with `claude-`
+ * and override built-in Anthropic model names with hardcoded labels.
+ */
+export const ANTHROPIC_MODEL_PREFIX = 'claude-venice--'
+
+/**
+ * Builds an Anthropic-shaped `/v1/models` list exposing all active Venice models
+ * with `claude-venice--<id>` IDs (free models first, labeled `(free)`, followed
+ * by credit models labeled `(credit)`).
+ */
+export function anthropicModelList() {
+  const data = Object.entries(MODELS)
+    .filter(([id]) => id !== 'deepseek-v4-1-flash-free')
+    .map(([id, model]) => {
+      const displayName = model.credit ? model.name : model.name.replace(/\s*\(web\)$/i, ' (free)')
+      return {
+        id: `${ANTHROPIC_MODEL_PREFIX}${id}`,
+        type: 'model',
+        object: 'model',
+        display_name: displayName,
+        name: displayName,
+        created_at: '2026-01-01T00:00:00Z',
+        context_length: model.context,
+        credit: !!model.credit,
+      }
+    })
+  return {
+    object: 'list',
+    data,
+    first_id: data[0]?.id ?? null,
+    last_id: data[data.length - 1]?.id ?? null,
+    has_more: false,
+  }
+}
+
+/**
  * Resolves an incoming Anthropic `model` string to a model ID in `MODELS`.
- * Always maps `claude-*` names to free Venice models unless credit models are
- * explicitly opted into, so default Claude Code / Desktop requests never drain
- * Venice credits unexpectedly.
+ * - `claude-venice--<id>` (explicitly picked from the Gateway dropdown) maps 1:1
+ * - Built-in `claude-*` names (background Haiku calls, default Opus/Sonnet) map
+ *   to free Venice models unless `VENICE_WEB_ANTHROPIC_ALLOW_CREDIT=1`
  */
 export function resolveAnthropicModel(requested) {
   const raw = String(requested ?? '').trim()
   if (!raw) return defaultMainModel()
+
+  if (raw.startsWith(ANTHROPIC_MODEL_PREFIX)) {
+    const id = raw.slice(ANTHROPIC_MODEL_PREFIX.length).trim()
+    if (MODELS[id]) return id
+  }
 
   if (raw.startsWith('credit:')) {
     const id = raw.slice('credit:'.length).trim()

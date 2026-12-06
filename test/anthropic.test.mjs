@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  ANTHROPIC_MODEL_PREFIX,
+  anthropicModelList,
   anthropicToOpenAI,
   openaiChunksToAnthropicMessage,
   openaiChunksToAnthropicSSE,
@@ -8,10 +10,27 @@ import {
 } from '../src/lib/anthropic.mjs'
 import { DEFAULT_MODEL } from '../src/lib/models.mjs'
 
-test('resolveAnthropicModel maps claude-* names to free Venice models by default', () => {
+test('anthropicModelList exposes all Venice models with claude-venice-- prefix, free first then credit', () => {
+  const list = anthropicModelList()
+  assert.equal(list.has_more, false)
+  assert.ok(list.data.length >= 120)
+  assert.ok(list.data.every((m) => m.id.startsWith(ANTHROPIC_MODEL_PREFIX)))
+  assert.equal(list.data[0].id, `${ANTHROPIC_MODEL_PREFIX}z-ai-glm-5-3-flash`)
+  assert.equal(list.data[0].display_name, 'GLM 5.3 Flash (free)')
+  const firstCredit = list.data.findIndex((m) => m.credit)
+  const lastFree = list.data.findLastIndex((m) => !m.credit)
+  assert.ok(lastFree >= 0 && firstCredit > lastFree)
+  assert.match(list.data[firstCredit].display_name, /\(credit\)$/)
+})
+
+test('resolveAnthropicModel maps claude-* names to free Venice models by default and unwraps claude-venice--', () => {
   assert.equal(resolveAnthropicModel('claude-opus-5-5'), DEFAULT_MODEL)
   assert.equal(resolveAnthropicModel('claude-sonnet-4-6'), DEFAULT_MODEL)
   assert.equal(resolveAnthropicModel('claude-haiku-4-5-20251001'), DEFAULT_MODEL)
+  // explicit claude-venice-- IDs from the Claude Desktop dropdown map 1:1
+  assert.equal(resolveAnthropicModel(`${ANTHROPIC_MODEL_PREFIX}z-ai-glm-5-3-flash`), 'z-ai-glm-5-3-flash')
+  assert.equal(resolveAnthropicModel(`${ANTHROPIC_MODEL_PREFIX}zai-org-glm-5.2`), 'zai-org-glm-5.2')
+  assert.equal(resolveAnthropicModel(`${ANTHROPIC_MODEL_PREFIX}claude-opus-5-5`), 'claude-opus-5-5')
   // explicit non-claude Venice models pass straight through
   assert.equal(resolveAnthropicModel('deepseek-v4-1-flash'), 'deepseek-v4-1-flash')
   assert.equal(resolveAnthropicModel('qwen-3-8-27b'), 'qwen-3-8-27b')
