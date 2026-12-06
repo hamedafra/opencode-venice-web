@@ -365,7 +365,13 @@ export function normalizeToolName(name, available) {
   const lower = candidate.toLowerCase()
   for (const tool of available) if (tool.toLowerCase() === lower) return tool
   const alias = TOOL_ALIASES[candidate] ?? TOOL_ALIASES[lower]
-  if (alias && available.has(alias)) return alias
+  if (alias) {
+    if (available.has(alias)) return alias
+    for (const tool of available) if (tool.toLowerCase() === alias) return tool
+  }
+  if (lower === 'shell') {
+    for (const tool of available) if (tool.toLowerCase() === 'bash') return tool
+  }
   let best = null
   let score = Infinity
   for (const tool of available) {

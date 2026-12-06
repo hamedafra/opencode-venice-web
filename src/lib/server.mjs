@@ -31,6 +31,7 @@ import {
   withRetryReminder,
 } from './emulate.mjs'
 import { MODELS } from './models.mjs'
+import { anthropicToOpenAI, openaiChunksToAnthropicMessage, openaiChunksToAnthropicSSE, sseFrame } from './anthropic.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
 import { AGENT_IMAGE_PATH, CHAT_PATH, INFERENCE_PATH, SignInError, loadSession, resetSessionCache, upstreamChat } from './venice.mjs'
@@ -55,6 +56,8 @@ const json = (res, status, payload) => {
 }
 const openaiError = (res, status, message, type = 'venice_web_error') =>
   json(res, status, { error: { message, type } })
+const anthropicError = (res, status, message, type = 'api_error') =>
+  json(res, status, { type: 'error', error: { type, message } })
 
 /** Largest request body the image routes accept. */
 const MAX_IMAGE_BODY = 64 * 1024 * 1024
@@ -92,15 +95,18 @@ async function readJson(req) {
   return parseJsonText((await readRaw(req)).toString('utf8'))
 }
 
-/** Model catalog in OpenAI shape. */
+/** Model catalog in OpenAI + Anthropic compatible shape. */
 function modelList() {
   return {
     object: 'list',
     data: Object.entries(MODELS).map(([id, model]) => ({
       id,
       object: 'model',
+      type: 'model',
       owned_by: providerID,
       name: model.name,
+      display_name: model.name,
+      created_at: '2026-01-01T00:00:00Z',
       context_length: model.context,
       credit: !!model.credit,
     })),
@@ -769,9 +775,94 @@ async function handleChat(req, res) {
   res.end()
 }
 
+/** `POST /v1/messages/count_tokens` (Anthropic shape). */
+async function handleAnthropicCountTokens(req, res) {
+  const body = await readJson(req)
+  return json(res, 200, { input_tokens: countTokens(JSON.stringify(body ?? {})) })
+}
+
+/** `POST /v1/messages` (Anthropic Messages API, streaming and non-streaming). */
+async function handleAnthropicMessages(req, res) {
+  const rawBody = await readJson(req)
+  const requestedModel = String(rawBody.model ?? '')
+  const body = anthropicToOpenAI(rawBody)
+  const mapping = toVeniceRequest(body)
+
+  const scrubbed = deepStripNulls(mapping.request)
+  const scrubbedBody = deepStripNulls(body)
+  const nulls = scrubbed + scrubbedBody
+  if (nulls) log(`   ~ scrubbed ${nulls} NUL byte(s) before sending upstream`)
+
+  const names = [...mapping.toolNames]
+  const aliasNote = requestedModel && requestedModel !== body.model ? ` (from ${requestedModel})` : ''
+  log(
+    `-> [anthropic] ${body.model}${aliasNote} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream}`,
+  )
+
+  const abort = new AbortController()
+  req.on('aborted', () => abort.abort())
+
+  let upstream
+  let mode = 'agent'
+  try {
+    ;({ response: upstream, mode } = await sendChat(mapping.request, {
+      signal: abort.signal,
+      images: mapping.images,
+      temperature: body.temperature,
+      topP: body.top_p,
+    }))
+  } catch (error) {
+    const isAuth = error instanceof SignInError || error.signIn
+    return anthropicError(res, isAuth ? 401 : 502, error.message, isAuth ? 'authentication_error' : 'api_error')
+  }
+
+  if (!upstream.ok) {
+    const text = await upstream.text().catch(() => '')
+    return anthropicError(res, upstream.status, `${apiBase} responded HTTP ${upstream.status}: ${text.slice(0, 400)}`)
+  }
+
+  const inputTokens = countTokens(JSON.stringify(body.messages ?? []))
+  const responseModel = requestedModel || body.model
+  const chunks = openaiChunks(body, mapping, upstream.body, abort.signal, { mode })
+
+  if (!body.stream) {
+    const msg = await openaiChunksToAnthropicMessage(chunks, { model: responseModel, inputTokens })
+    return json(res, 200, msg)
+  }
+
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  })
+
+  const keepalive = setInterval(() => {
+    if (!res.writableEnded) res.write(sseFrame('ping', { type: 'ping' }))
+  }, 15_000)
+  const stopKeepalive = () => {
+    clearInterval(keepalive)
+    req.off('aborted', stopKeepalive)
+  }
+  req.on('aborted', stopKeepalive)
+
+  try {
+    for await (const frame of openaiChunksToAnthropicSSE(chunks, { model: responseModel, inputTokens })) {
+      res.write(frame)
+    }
+  } catch (error) {
+    warn('anthropic stream error:', error.message)
+    res.write(sseFrame('error', { type: 'error', error: { type: 'api_error', message: error.message } }))
+  } finally {
+    stopKeepalive()
+  }
+  res.end()
+}
+
 export function createServer() {
   return async function handler(req, res) {
     const url = new URL(req.url, `http://${req.headers.host}`)
+    const isAnthropicRoute = url.pathname.endsWith('/messages') || url.pathname.endsWith('/messages/count_tokens')
+    const fail = (status, message, type) => (isAnthropicRoute ? anthropicError(res, status, message, type) : openaiError(res, status, message, type))
     try {
       if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/')) {
         const session = await loadSession().catch(() => null)
@@ -795,6 +886,14 @@ export function createServer() {
         return await handleImageEdits(req, res)
       }
 
+      if (req.method === 'POST' && url.pathname.endsWith('/messages/count_tokens')) {
+        return await handleAnthropicCountTokens(req, res)
+      }
+
+      if (req.method === 'POST' && url.pathname.endsWith('/messages')) {
+        return await handleAnthropicMessages(req, res)
+      }
+
       if (req.method === 'POST' && url.pathname.endsWith('/chat/completions')) {
         return await handleChat(req, res)
       }
@@ -807,10 +906,10 @@ export function createServer() {
 
       openaiError(res, 404, `unknown endpoint: ${req.method} ${url.pathname}`, 'not_found')
     } catch (error) {
-      if (error instanceof SignInError) return openaiError(res, 401, error.message)
-      if (error instanceof ImageRequestError) return openaiError(res, error.status ?? 400, error.message, 'invalid_request_error')
+      if (error instanceof SignInError) return fail(401, error.message, isAnthropicRoute ? 'authentication_error' : 'venice_web_error')
+      if (error instanceof ImageRequestError) return fail(error.status ?? 400, error.message, 'invalid_request_error')
       warn('request error:', error.stack ?? error.message)
-      if (!res.headersSent) openaiError(res, 500, error.message)
+      if (!res.headersSent) fail(500, error.message, isAnthropicRoute ? 'api_error' : 'venice_web_error')
       else res.end()
     }
   }
