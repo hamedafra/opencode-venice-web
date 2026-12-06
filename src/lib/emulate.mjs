@@ -530,41 +530,43 @@ const trimText = (text, max) => {
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
 }
 
-function compactSchema(schema, depth = 0) {
+function compactSchema(schema, depth = 0, { omitNestedDesc = false } = {}) {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema) || depth > 5) return schema
   const out = {}
   if (schema.type !== undefined) out.type = schema.type
   if (Array.isArray(schema.enum)) out.enum = schema.enum
   if (Array.isArray(schema.required) && schema.required.length) out.required = schema.required
-  if (depth > 0) {
+  if (depth > 0 && !omitNestedDesc) {
     const desc = trimText(schema.description, 60)
     if (desc) out.description = desc
   }
   if (schema.properties && typeof schema.properties === 'object') {
     out.properties = Object.fromEntries(
-      Object.entries(schema.properties).map(([k, v]) => [k, compactSchema(v, depth + 1)]),
+      Object.entries(schema.properties).map(([k, v]) => [k, compactSchema(v, depth + 1, { omitNestedDesc })]),
     )
   }
-  if (schema.items) out.items = compactSchema(schema.items, depth + 1)
+  if (schema.items) out.items = compactSchema(schema.items, depth + 1, { omitNestedDesc })
   if (typeof schema.additionalProperties === 'boolean') out.additionalProperties = schema.additionalProperties
   return out
 }
 
 /**
  * Serializes tool definitions for `Available tools:`. Small lists go through
- * verbatim; large tool sets (e.g. Claude Desktop Cowork's 38 tools = ~70 KB)
- * have verbose prose descriptions trimmed while preserving every tool name,
- * parameter type, enum, and `required` field.
+ * verbatim; large tool sets (30+ tools) have verbose prose descriptions trimmed
+ * while preserving every tool name, parameter type, enum, and `required` field
+ * so more conversation fits cleanly inside Venice's plain-chat window.
  */
 export function serializeToolsForPrompt(tools, threshold = 12_000) {
   const fns = tools.map((tool) => tool.function)
   const raw = JSON.stringify(fns)
   if (raw.length <= threshold) return raw
+  const veryLarge = fns.length > 40
+  const maxDesc = veryLarge ? 80 : 140
   const compact = fns.map((fn) => {
     const entry = { name: fn.name }
-    const desc = trimText(fn.description, 140)
+    const desc = trimText(fn.description, maxDesc)
     if (desc) entry.description = desc
-    if (fn.parameters) entry.parameters = compactSchema(fn.parameters, 0)
+    if (fn.parameters) entry.parameters = compactSchema(fn.parameters, 0, { omitNestedDesc: veryLarge })
     return entry
   })
   return JSON.stringify(compact)
@@ -835,6 +837,9 @@ const PARAMETER_BLOCK = new RegExp(
   'giu',
 )
 
+const SYSTEM_WARNING = /<\s*system_warning\s*>[\s\S]*?<\/\s*system_warning\s*>/giu
+const STRAY_THINK = /<\/?\s*think\s*>/giu
+
 /**
  * Removes tool-call markup and invented tool blocks from visible text. A
  * parameter block keeps its text only when it is the turn's `content`; any
@@ -842,6 +847,8 @@ const PARAMETER_BLOCK = new RegExp(
  */
 export function stripToolMarkup(text) {
   return (text ?? '')
+    .replace(SYSTEM_WARNING, '')
+    .replace(STRAY_THINK, '')
     .replace(PARAMETER_BLOCK, (_, name, inner) => (name === 'content' ? inner : ''))
     .replace(MARKUP, '')
     .replace(/\n{3,}/g, '\n\n')

@@ -117,9 +117,15 @@ function modelList() {
  * sets `serverLoop` (see the comment in `apply`).
  * @returns {AsyncGenerator<object, {text: string, answer: string, reasoning: string, terminal: boolean, chunks: object[], steps: Set<string>, nativeTools: Set<string>, serverLoop: boolean}>}
  */
-export async function* collectStream(upstreamBody, mapping, chunk, { stopServerLoop = false } = {}) {
+export async function* collectStream(
+  upstreamBody,
+  mapping,
+  chunk,
+  { stopServerLoop = false, bufferReasoning = false, maxReasoningChars = 12_000, maxReasoningMs = 25_000 } = {},
+) {
   const reader = upstreamBody.getReader()
   const stream = sseReader()
+  const startedAt = Date.now()
   const state = {
     text: '',
     answer: '',
@@ -129,6 +135,7 @@ export async function* collectStream(upstreamBody, mapping, chunk, { stopServerL
     steps: new Set(),
     nativeTools: new Set(),
     serverLoop: false,
+    runawayReasoning: false,
     events: {},
   }
   const itemTypes = new Map()
@@ -155,21 +162,51 @@ export async function* collectStream(upstreamBody, mapping, chunk, { stopServerL
       }
     }
     if (event.type === 'veniceai:tool_call_generation.in_progress') {
-      for (const tool of event.detected_tools ?? []) if (tool?.name) state.nativeTools.add(tool.name)
+      for (const tool of event.detected_tools ?? []) {
+        if (!tool?.name) continue
+        state.nativeTools.add(tool.name)
+        // If Venice caught an Unrecognized native tool call while client tools
+        // are emulated, Venice is guaranteed to reply "Tool not found". Cut the
+        // stream on step 1 and drop buffered reasoning so it never leaks out.
+        if (stopServerLoop && mapping.emulatedTools && tool.type === 'Unrecognized' && mapping.toolNames?.size) {
+          state.serverLoop = true
+          state.terminal = true
+          state.chunks.length = 0
+          return STOP
+        }
+      }
     }
     if (event.item?.type === 'veniceai:tool_call_generation' && event.item.id) {
       state.steps.add(event.item.id)
       if (stopServerLoop && mapping.emulatedTools && state.steps.size > SERVER_LOOP_STEPS) {
         state.serverLoop = true
         state.terminal = true
+        state.chunks.length = 0
         return STOP
       }
+    }
+    const checkRunawayReasoning = () => {
+      if (!stopServerLoop || !mapping.emulatedTools || !bufferReasoning || state.text.length > 0) return false
+      if (state.reasoning.length > maxReasoningChars || Date.now() - startedAt > maxReasoningMs) {
+        state.serverLoop = true
+        state.runawayReasoning = true
+        state.terminal = true
+        state.chunks.length = 0
+        return true
+      }
+      return false
     }
     if (event.type === 'response.output_text.delta') {
       const delta = event.delta ?? ''
       if (itemTypes.get(event.output_index) === 'reasoning') {
         state.reasoning += delta
-        return chunk({ reasoning_content: delta })
+        if (checkRunawayReasoning()) return STOP
+        const out = chunk({ reasoning_content: delta })
+        if (bufferReasoning) {
+          if (out) state.chunks.push(out)
+          return null
+        }
+        return out
       }
       if (mapping.emulatedTools) state.text += delta
       else {
@@ -179,7 +216,13 @@ export async function* collectStream(upstreamBody, mapping, chunk, { stopServerL
     }
     if (/^response\.(reasoning_text|reasoning_summary_text)\.delta$/.test(event.type)) {
       state.reasoning += event.delta ?? ''
-      return chunk({ reasoning_content: event.delta ?? '' })
+      if (checkRunawayReasoning()) return STOP
+      const out = chunk({ reasoning_content: event.delta ?? '' })
+      if (bufferReasoning) {
+        if (out) state.chunks.push(out)
+        return null
+      }
+      return out
     }
     if (event.type === 'response.completed') state.terminal = true
     if (event.type === 'response.incomplete') throw new Error('Venice generation was incomplete')
@@ -325,9 +368,13 @@ export async function* collectPlainChatStream(upstreamBody, mapping, chunk) {
 
 /**
  * Models that `/api/inference/chat/agents/ad-hoc` serves natively (without
- * silent fallback) with full 524K–1M context. Venice's plain `/api/inference/chat`
- * route silently drops older prompt messages on large requests (~25 KB+), so
- * large-context requests for these models automatically use `INFERENCE_PATH`.
+ * silent fallback) with full 524K–1M context. Measured live: Venice's plain
+ * `/api/inference/chat` route preserves full systemPrompt + history up to
+ * ~145 KB (and starts dropping older prompt turns past ~150–175 KB), with ZERO
+ * Venice server-side agent loop (zero "Tool not found"), no injected Venice
+ * system prompt, and clean full-reasoning tool calls. So requests up to 135 KB
+ * stay on `/api/inference/chat`, and only very long sessions (>135 KB) on
+ * ad-hoc-native models spill over to `INFERENCE_PATH` for the 524K–1M window.
  */
 const AD_HOC_NATIVE_MODELS = new Set([
   'deepseek-v4-1-flash',
@@ -335,7 +382,7 @@ const AD_HOC_NATIVE_MODELS = new Set([
   'deepseek-v4-1-flash-uncensored',
   'deepseek-v4-1-flash-free',
 ])
-const PLAIN_CHAT_MAX_CHARS = 24_000
+const PLAIN_CHAT_MAX_CHARS = 135_000
 
 function requestChars(veniceRequest) {
   let total = (veniceRequest.systemPrompt?.instructions ?? '').length
@@ -357,7 +404,23 @@ function requestChars(veniceRequest) {
  *   earlier conversation history.
  * - Image turns always use `INFERENCE_PATH` (multipart vision).
  */
-async function sendChat(veniceRequest, { signal, images = [], temperature, topP } = {}) {
+const AD_HOC_NO_NATIVE_NOTE =
+  ' Note: in this environment your native function list only exposes view_media — NEVER invoke client tools via native function calling (they return "Tool not found"); write them ONLY as plain-text JSON inside tool_calls.'
+
+function withAdHocToolGuard(veniceRequest) {
+  const msgs = veniceRequest.messages ?? []
+  const lastIdx = msgs.findLastIndex((m) => m.role === 'user')
+  if (lastIdx < 0) return veniceRequest
+  const target = msgs[lastIdx]
+  const parts = Array.isArray(target.content) ? target.content : []
+  const textIdx = parts.findLastIndex((p) => p?.type === 'output_text' && typeof p.text === 'string')
+  if (textIdx < 0 || parts[textIdx].text.includes('only exposes view_media')) return veniceRequest
+  const nextParts = parts.map((p, i) => (i === textIdx ? { ...p, text: p.text + AD_HOC_NO_NATIVE_NOTE } : p))
+  const nextMsgs = msgs.map((m, i) => (i === lastIdx ? { ...m, content: nextParts } : m))
+  return { ...veniceRequest, messages: nextMsgs }
+}
+
+async function sendChat(veniceRequest, { signal, images = [], temperature, topP, emulatedTools = false } = {}) {
   const useAdHocForContext =
     !images.length && AD_HOC_NATIVE_MODELS.has(veniceRequest.modelId) && requestChars(veniceRequest) > PLAIN_CHAT_MAX_CHARS
   if (!images.length && !useAdHocForContext) {
@@ -370,7 +433,11 @@ async function sendChat(veniceRequest, { signal, images = [], temperature, topP 
     const errText = await response.text().catch(() => '')
     warn(`  ~ ${CHAT_PATH} returned HTTP ${response.status} for ${veniceRequest.modelId}, falling back to agent route: ${preview(errText, 120)}`)
   }
-  const response = await upstreamChat(veniceRequest, INFERENCE_PATH, signal, images)
+  let agentPayload = emulatedTools ? withAdHocToolGuard(veniceRequest) : veniceRequest
+  if (emulatedTools && process.env.VENICE_WEB_ADHOC_NO_REASONING === '1' && agentPayload.reasoningMode !== 'disabled') {
+    agentPayload = { ...agentPayload, reasoningMode: 'disabled' }
+  }
+  const response = await upstreamChat(agentPayload, INFERENCE_PATH, signal, images)
   return { response, mode: 'agent' }
 }
 
@@ -430,10 +497,15 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
 
   yield chunk({ role: 'assistant', content: '' })
 
+  const initialBuffered = mapping.emulatedTools && mode === 'agent'
   let state =
     mode === 'plain'
       ? yield* collectPlainChatStream(upstreamBody, mapping, chunk)
-      : yield* collectStream(upstreamBody, mapping, chunk, { stopServerLoop: mapping.emulatedTools })
+      : yield* collectStream(upstreamBody, mapping, chunk, {
+          stopServerLoop: mapping.emulatedTools,
+          bufferReasoning: initialBuffered,
+        })
+  let streamedReasoning = !initialBuffered && Boolean(state.reasoning)
   if (state.servingModelId && state.servingModelId !== body.model && body.model !== 'deepseek-v4-1-flash-free') {
     warn(`  ~ requested ${body.model}, Venice served ${state.servingModelId}`)
   }
@@ -453,7 +525,11 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
         text,
       )
       if (collected.serverLoop) {
-        log(`  ~ venice tool loop stopped after ${collected.steps.size} steps (native calls: ${[...collected.nativeTools].join(', ') || '?'})`)
+        if (collected.runawayReasoning) {
+          log(`  ~ venice ad-hoc reasoning stalled (${collected.reasoning.length} chars, no reply text), stopping`)
+        } else {
+          log(`  ~ venice tool loop stopped after ${collected.steps.size} steps (native calls: ${[...collected.nativeTools].join(', ') || '?'})`)
+        }
         return serverLoopMessage()
       }
       const parsed = parseToolReply(text)
@@ -466,6 +542,10 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
     let judged = 0
     let formatRetries = 0
     const maxFormatRetries = isCredit ? 2 : 3
+    let reasoningOff = Boolean(
+      mapping.request.reasoningMode === 'disabled' ||
+        (mode === 'agent' && process.env.VENICE_WEB_ADHOC_NO_REASONING === '1'),
+    )
 
     for (;;) {
       let decision = shouldRetry({ message, lastRole: last?.role, available, credit: isCredit })
@@ -485,28 +565,33 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
       if (!decision.retry) break
       if (!decision.reason.startsWith('judge:') && formatRetries++ >= maxFormatRetries) break
 
-      const disableReasoning = Boolean(decision.disableReasoning || decision.reason === 'venice tool loop')
-      log(`  ~ ${decision.reason}, retrying${disableReasoning ? ' (reasoning off)' : ''}...`)
+      if (decision.disableReasoning || decision.reason === 'venice tool loop') reasoningOff = true
+      log(`  ~ ${decision.reason}, retrying${reasoningOff ? ' (reasoning off)' : ''}...`)
       try {
         // the retry resends the same image parts, so their bytes go along again
         let retryRequest = withRetryReminder(mapping.request, decision.reminder)
-        if (disableReasoning) retryRequest = { ...retryRequest, reasoningMode: 'disabled' }
+        if (reasoningOff) retryRequest = { ...retryRequest, reasoningMode: 'disabled' }
         const { response: retryResponse, mode: retryMode } = await sendChat(retryRequest, {
           signal,
           images: mapping.images,
           temperature: body.temperature,
           topP: body.top_p,
+          emulatedTools: mapping.emulatedTools,
         })
         if (!retryResponse.ok) break
         // Avoid concatenating duplicate retry thinking onto an already-streamed thinking block.
-        const retryChunk = state.reasoning ? () => null : chunk
-        // the last allowed retry runs to the end, so the turn always gets an answer
+        const retryChunk = streamedReasoning ? () => null : chunk
+        const retryBuffered = retryMode === 'agent'
+        // Keep `stopServerLoop` ON for every retry so Venice's 10-step "Tool not
+        // found" loop can never run unchecked and leak into the client UI.
         const retryState =
           retryMode === 'plain'
             ? yield* collectPlainChatStream(retryResponse.body, mapping, retryChunk)
             : yield* collectStream(retryResponse.body, mapping, retryChunk, {
-                stopServerLoop: formatRetries < maxFormatRetries,
+                stopServerLoop: true,
+                bufferReasoning: retryBuffered,
               })
+        if (!retryBuffered && retryState.reasoning) streamedReasoning = true
         const retryMessage = read(retryState.text, retryState)
         if (preferAnswer(retryMessage, message, { replaceAnswer: decision.replaceAnswer })) {
           state = retryState
@@ -537,7 +622,9 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
   }
 
   if (!state.terminal) throw new Error('the Venice stream ended before response.completed')
-  for (const buffered of state.chunks) yield buffered
+  if (!streamedReasoning) {
+    for (const buffered of state.chunks) yield buffered
+  }
 
   let finish = 'stop'
   let contentForUsage = state.answer
@@ -730,8 +817,9 @@ async function handleChat(req, res) {
   }
 
   const names = [...mapping.toolNames]
+  const charsKB = Math.round(requestChars(mapping.request) / 1024)
   log(
-    `-> ${body.model} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream !== false}`,
+    `-> ${body.model} • ${charsKB}KB • reasoning=${mapping.request.reasoningMode} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream !== false}`,
   )
 
   const abort = new AbortController()
@@ -745,6 +833,7 @@ async function handleChat(req, res) {
       images: mapping.images,
       temperature: body.temperature,
       topP: body.top_p,
+      emulatedTools: mapping.emulatedTools,
     }))
   } catch (error) {
     return openaiError(res, error instanceof SignInError || error.signIn ? 401 : 502, error.message)

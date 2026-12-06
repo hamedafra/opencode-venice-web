@@ -13,6 +13,7 @@ import {
   shouldRetry,
   toPlainChatRequest,
   toVeniceRequest,
+  stripToolMarkup,
 } from '../src/lib/emulate.mjs'
 
 const sse = (events, { close = true } = {}) => {
@@ -62,6 +63,43 @@ test('collectStream stops a Venice tool loop past three steps', async () => {
   assert.deepEqual([...state.nativeTools], ['bash'])
   assert.equal(state.text, '')
   assert.equal(wasCancelled(), true)
+})
+
+test('collectStream stops immediately on step 1 for any Unrecognized native call with client tools and drops buffered reasoning', async () => {
+  const reasoningEvents = [
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning' } },
+    { type: 'response.output_text.delta', output_index: 0, delta: 'Hmm, tools not found' },
+  ]
+  const events = [...reasoningEvents, ...step(1, 'bash'), ...message(2, 'Task tools not available')]
+  const { body, wasCancelled } = sse(events, { close: false })
+  const withTools = { ...mapping, toolNames: new Set(['shell', 'write', 'read']) }
+  const yielded = []
+  const gen = collectStream(body, withTools, chunk, { stopServerLoop: true, bufferReasoning: true })
+  let cur
+  while (!(cur = await gen.next()).done) yielded.push(cur.value)
+  const state = cur.value
+  assert.equal(state.serverLoop, true)
+  assert.equal(state.steps.size, 1)
+  assert.deepEqual([...state.nativeTools], ['bash'])
+  assert.equal(state.text, '')
+  assert.deepEqual(yielded, [])
+  assert.deepEqual(state.chunks, [])
+  assert.equal(wasCancelled(), true)
+})
+
+test('collectStream keeps buffered reasoning in state.chunks when no server loop occurs', async () => {
+  const events = [
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning' } },
+    { type: 'response.output_text.delta', output_index: 0, delta: 'plan step' },
+    ...message(1, '{"content":"ok","status":"done","tool_calls":[]}'),
+  ]
+  const yielded = []
+  const gen = collectStream(sse(events).body, mapping, chunk, { stopServerLoop: true, bufferReasoning: true })
+  let cur
+  while (!(cur = await gen.next()).done) yielded.push(cur.value)
+  assert.deepEqual(yielded, [])
+  assert.deepEqual(cur.value.chunks, [{ delta: { reasoning_content: 'plan step' } }])
+  assert.equal(cur.value.serverLoop, false)
 })
 
 test('collectStream lets a short recovery through', async () => {
@@ -225,4 +263,26 @@ test('serializeToolsForPrompt compacts huge tool lists while preserving schema f
   assert.equal(parsed[0].name, 'tool_0')
   assert.deepEqual(parsed[0].parameters.required, ['arg1'])
   assert.deepEqual(parsed[0].parameters.properties.mode.enum, ['fast', 'full'])
+})
+
+test('stripToolMarkup removes Venice <system_warning> blocks and stray </think> tags', () => {
+  const dirty = 'Working\n<system_warning>Malformed tool call: bad JSON</system_warning>\n</think>\nDone'
+  assert.equal(stripToolMarkup(dirty), 'Working\n\nDone')
+})
+
+test('collectStream stops runaway reasoning on buffered ad-hoc tool streams', async () => {
+  const events = [
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning' } },
+    { type: 'response.output_text.delta', output_index: 0, delta: 'a'.repeat(50) },
+    { type: 'response.output_text.delta', output_index: 0, delta: 'b'.repeat(60) },
+    ...message(1, '{"content":"late","status":"done","tool_calls":[]}'),
+  ]
+  const { body, wasCancelled } = sse(events, { close: false })
+  const state = await drain(
+    collectStream(body, mapping, chunk, { stopServerLoop: true, bufferReasoning: true, maxReasoningChars: 100 }),
+  )
+  assert.equal(state.serverLoop, true)
+  assert.equal(state.runawayReasoning, true)
+  assert.deepEqual(state.chunks, [])
+  assert.equal(wasCancelled(), true)
 })
