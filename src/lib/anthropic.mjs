@@ -11,7 +11,7 @@
  * maps `claude-*` names to FREE Venice web models unless the caller explicitly
  * opts in with `VENICE_WEB_ANTHROPIC_ALLOW_CREDIT=1` or a `credit:<model>` prefix.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { DEFAULT_MODEL, MODELS } from './models.mjs'
 
 const defaultMainModel = () => process.env.VENICE_WEB_ANTHROPIC_MODEL || DEFAULT_MODEL
@@ -20,15 +20,30 @@ const allowCreditClaude = () => process.env.VENICE_WEB_ANTHROPIC_ALLOW_CREDIT ==
 
 /**
  * Prefix used for `/v1/models` responses to Anthropic clients (such as Claude
- * Desktop Gateway), which filter the model dropdown to IDs starting with `claude-`
- * and override built-in Anthropic model names with hardcoded labels.
+ * Desktop Gateway). Claude Desktop filters `/v1/models` by `id` (requiring a
+ * `claude-` prefix and dropping IDs containing third-party model family names
+ * like `deepseek`, `glm`, `qwen`, `gemini`, `gpt`, etc.). Using a deterministic
+ * hex suffix `claude-venice-<8 hex chars>` keeps every model visible in order
+ * with its real `display_name` while remaining stable across list updates.
  */
-export const ANTHROPIC_MODEL_PREFIX = 'claude-venice--'
+export const ANTHROPIC_MODEL_PREFIX = 'claude-venice-'
+const LEGACY_PREFIX = 'claude-venice--'
+
+export function toAnthropicModelId(veniceId) {
+  const hash = createHash('sha256').update(String(veniceId)).digest('hex').slice(0, 8)
+  return `${ANTHROPIC_MODEL_PREFIX}${hash}`
+}
+
+const ANTHROPIC_ID_MAP = new Map(
+  Object.keys(MODELS)
+    .filter((id) => id !== 'deepseek-v4-1-flash-free')
+    .map((id) => [toAnthropicModelId(id), id]),
+)
 
 /**
  * Builds an Anthropic-shaped `/v1/models` list exposing all active Venice models
- * with `claude-venice--<id>` IDs (free models first, labeled `(free)`, followed
- * by credit models labeled `(credit)`).
+ * with stable `claude-venice-<hex>` IDs (free models first, labeled `(free)`,
+ * followed by credit models labeled `(credit)`).
  */
 export function anthropicModelList() {
   const data = Object.entries(MODELS)
@@ -36,7 +51,7 @@ export function anthropicModelList() {
     .map(([id, model]) => {
       const displayName = model.credit ? model.name : model.name.replace(/\s*\(web\)$/i, ' (free)')
       return {
-        id: `${ANTHROPIC_MODEL_PREFIX}${id}`,
+        id: toAnthropicModelId(id),
         type: 'model',
         object: 'model',
         display_name: displayName,
@@ -57,7 +72,7 @@ export function anthropicModelList() {
 
 /**
  * Resolves an incoming Anthropic `model` string to a model ID in `MODELS`.
- * - `claude-venice--<id>` (explicitly picked from the Gateway dropdown) maps 1:1
+ * - `claude-venice-<hex>` (picked from the Gateway dropdown) maps 1:1
  * - Built-in `claude-*` names (background Haiku calls, default Opus/Sonnet) map
  *   to free Venice models unless `VENICE_WEB_ANTHROPIC_ALLOW_CREDIT=1`
  */
@@ -65,8 +80,11 @@ export function resolveAnthropicModel(requested) {
   const raw = String(requested ?? '').trim()
   if (!raw) return defaultMainModel()
 
-  if (raw.startsWith(ANTHROPIC_MODEL_PREFIX)) {
-    const id = raw.slice(ANTHROPIC_MODEL_PREFIX.length).trim()
+  const mapped = ANTHROPIC_ID_MAP.get(raw)
+  if (mapped && MODELS[mapped]) return mapped
+
+  if (raw.startsWith(LEGACY_PREFIX)) {
+    const id = raw.slice(LEGACY_PREFIX.length).trim()
     if (MODELS[id]) return id
   }
 
