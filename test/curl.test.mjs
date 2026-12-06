@@ -1,6 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { curlFetch, findCurl, headerLines, isCloudflareBlock, parseHead, retryCloudflareBlock, tlsArgsFor, writeHeaderFile } from '../src/lib/curl.mjs'
+import {
+  curlFetch,
+  findCurl,
+  headerLines,
+  impersonateArgsFor,
+  isCloudflareBlock,
+  paceUpstream,
+  parseHead,
+  resetPacing,
+  retryCloudflareBlock,
+  tlsArgsFor,
+  wireArgsFor,
+  writeHeaderFile,
+} from '../src/lib/curl.mjs'
 
 test('headerLines leaves the user agent to -A and disables Expect', () => {
   const lines = headerLines({ 'User-Agent': 'UA', Authorization: 'Bearer t', 'content-type': 'application/json' })
@@ -184,4 +197,49 @@ test('tlsArgsFor asks an OpenSSL curl for TLS 1.3 only and leaves the others alo
   // the environment wins, and an empty value turns the flags off
   assert.deepEqual(tlsArgsFor(ubuntu, ''), [])
   assert.deepEqual(tlsArgsFor(macos, '--tls-max 1.2'), ['--tls-max', '1.2'])
+})
+
+test('impersonateArgsFor and wireArgsFor handle stock curl, curl-impersonate, and wrappers', () => {
+  const ubuntu = 'curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0 OpenSSL/3.0.13\n'
+  assert.deepEqual(impersonateArgsFor(ubuntu, '/usr/bin/curl', undefined), [])
+  assert.deepEqual(impersonateArgsFor(ubuntu, '/usr/local/bin/curl-impersonate-chrome', undefined), ['--impersonate', 'chrome'])
+  assert.deepEqual(impersonateArgsFor(ubuntu, '/usr/local/bin/curl-impersonate-chrome', ''), [])
+  assert.deepEqual(impersonateArgsFor(ubuntu, '/usr/bin/curl', 'chrome120'), ['--impersonate', 'chrome120'])
+
+  assert.deepEqual(wireArgsFor(ubuntu, '/usr/bin/curl', { tlsOverride: undefined, impersonateOverride: undefined }), ['--http1.1', '--tlsv1.3'])
+  assert.deepEqual(wireArgsFor(ubuntu, '/usr/local/bin/curl-impersonate-chrome', { impersonateOverride: undefined }), ['--impersonate', 'chrome', '--compressed'])
+  assert.deepEqual(wireArgsFor(ubuntu, '/usr/local/bin/curl_chrome116', { impersonateOverride: undefined }), ['--compressed'])
+  assert.deepEqual(wireArgsFor(ubuntu, '/usr/local/bin/curl_chrome116', { tlsOverride: '', impersonateOverride: '' }), ['--http1.1'])
+})
+
+test('retryCloudflareBlock applies random jitter to retry delay', async () => {
+  const replies = [blocked(), answer()]
+  let calls = 0
+  const started = Date.now()
+  const response = await retryCloudflareBlock(async () => replies[calls++], {
+    retries: 1,
+    delayMs: 30,
+    jitter: 1,
+    random: () => 1,
+  })
+  const elapsed = Date.now() - started
+  assert.equal(calls, 2)
+  assert.equal(response.status, 200)
+  assert.ok(elapsed >= 50, `expected jittered delay >= 50ms, got ${elapsed}ms`)
+})
+
+test('paceUpstream enforces minimum gap between consecutive requests and respects abort', async () => {
+  resetPacing()
+  const times = []
+  await Promise.all([
+    paceUpstream(40).then(() => times.push(Date.now())),
+    paceUpstream(40).then(() => times.push(Date.now())),
+  ])
+  assert.equal(times.length, 2)
+  assert.ok(times[1] - times[0] >= 30, `expected >= 30ms gap, got ${times[1] - times[0]}ms`)
+
+  const abort = new AbortController()
+  abort.abort(new Error('stopped'))
+  await assert.rejects(paceUpstream(1000, Date.now, abort.signal), /stopped|aborted/)
+  resetPacing()
 })

@@ -16,13 +16,15 @@ import {
   clerkVersion,
   cloudflareRetries,
   cloudflareRetryDelayMs,
+  cloudflareRetryJitter,
   middlefaceVersion,
   requestTimeoutMs,
   sessionFile,
   tokenRefreshSkewMs,
   transport,
+  upstreamMinIntervalMs,
 } from './config.mjs'
-import { curlFetch, findCurl, isCloudflareBlock, retryCloudflareBlock } from './curl.mjs'
+import { curlFetch, findCurl, isCloudflareBlock, paceUpstream, retryCloudflareBlock } from './curl.mjs'
 
 const CHAT_PATH = '/api/inference/chat'
 const INFERENCE_PATH = '/api/inference/chat/agents/ad-hoc'
@@ -101,6 +103,10 @@ export async function veneziaFetch(url, init = {}) {
     headers.set('referer', 'https://venice.ai/')
     headers.set('cookie', `__client=${session.client}`)
 
+    if (client === 'curl' && upstreamMinIntervalMs > 0) {
+      await paceUpstream(upstreamMinIntervalMs, Date.now, signal)
+    }
+
     const response =
       client === 'curl'
         ? await curlFetch(url, { method: init.method, headers, body: init.body, signal })
@@ -122,7 +128,12 @@ export async function veneziaFetch(url, init = {}) {
   // Node fetch on the inference host is blocked every time, so it is not retried.
   const transient = client === 'curl' || new URL(url).origin === clerkBase
   const retries = transient ? cloudflareRetries : 0
-  const response = await retryCloudflareBlock(send, { retries, delayMs: cloudflareRetryDelayMs, signal })
+  const response = await retryCloudflareBlock(send, {
+    retries,
+    delayMs: cloudflareRetryDelayMs,
+    jitter: cloudflareRetryJitter,
+    signal,
+  })
 
   if (isCloudflareBlock(response.status, response.headers)) {
     await response.body?.cancel()

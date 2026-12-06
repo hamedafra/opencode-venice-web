@@ -76,6 +76,67 @@ export function curlTlsArgs() {
   return findCurl() ? tlsArgsFor(curlVersion) : []
 }
 
+const IMPERSONATE_WRAPPER = /^curl_(?:chrome|edge|safari|ff)/i
+
+/**
+ * curl-impersonate support.
+ *
+ * A curl built with curl-impersonate sends the TLS ClientHello and HTTP/2
+ * settings of a real browser, which is the strongest signal Cloudflare looks
+ * at (docs/PROTOCOL.md §1). The raw `curl-impersonate-*` binary needs
+ * `--impersonate <profile>`; the `curl_chrome*` wrappers already add it. When
+ * impersonating, the TLS flags and the forced HTTP/1.1 are skipped: the profile
+ * owns both, and `--compressed` adds the browser's `accept-encoding`.
+ * `VENICE_WEB_CURL_IMPERSONATE` overrides the profile (an empty value disables
+ * impersonation for a build that would otherwise get it).
+ */
+export function impersonateArgsFor(versionText, bin = '', override = process.env.VENICE_WEB_CURL_IMPERSONATE) {
+  if (override !== undefined) return override ? ['--impersonate', override] : []
+  const base = path.basename(String(bin))
+  return /^curl-impersonate/i.test(base) ? ['--impersonate', 'chrome'] : []
+}
+
+/** The impersonation flags for the curl that `findCurl()` picked. */
+export function curlImpersonateArgs() {
+  return findCurl() ? impersonateArgsFor(curlVersion, curlPath) : []
+}
+
+/** Wire/TLS args for `bin`: browser impersonation vs HTTP/1.1 + TLS flags. */
+export function wireArgsFor(versionText, bin = '', { tlsOverride, impersonateOverride } = {}) {
+  const impersonate = impersonateArgsFor(versionText, bin, impersonateOverride)
+  const isWrapper = impersonateOverride !== '' && IMPERSONATE_WRAPPER.test(path.basename(String(bin)))
+  if (impersonate.length || isWrapper) return [...impersonate, '--compressed']
+  return ['--http1.1', ...tlsArgsFor(versionText, tlsOverride)]
+}
+
+let lastRequestAt = 0
+let paceChain = Promise.resolve()
+
+/**
+ * Keeps upstream requests at least `minIntervalMs` apart. Bursts lower the
+ * reputation of an IP, which is what turns a single Cloudflare block into a
+ * run of them; serialising the gaps costs little because one generation
+ * already takes seconds. Calls are queued in order and `now` is injectable for
+ * tests. A `minIntervalMs` of 0 is a no-op.
+ */
+export function paceUpstream(minIntervalMs = 0, now = Date.now, signal) {
+  if (!(minIntervalMs > 0)) return Promise.resolve()
+  const run = paceChain.then(async () => {
+    const wait = lastRequestAt + minIntervalMs - now()
+    if (wait > 0) await sleep(wait, undefined, { signal })
+    else signal?.throwIfAborted()
+    lastRequestAt = now()
+  })
+  paceChain = run.catch(() => {})
+  return run
+}
+
+/** Resets pacing state (tests only). */
+export function resetPacing() {
+  lastRequestAt = 0
+  paceChain = Promise.resolve()
+}
+
 /** A Cloudflare block or challenge page instead of an API answer. */
 export function isCloudflareBlock(status, headers) {
   if (status !== 403) return false
@@ -85,17 +146,18 @@ export function isCloudflareBlock(status, headers) {
 /**
  * Calls `send()` and, while the answer is a Cloudflare block page, discards it
  * and calls `send()` again, up to `retries` more times. The pause grows with
- * every attempt (`delayMs`, `2 * delayMs`, ...) and ends early when `signal`
- * aborts. Returns the last response, blocked or not, so the caller decides
- * what a block that persists means. `send` must build a fresh request each
- * time (a request body is a string or a buffer here, so it can be sent again).
+ * every attempt (`delayMs`, `2 * delayMs`, ...) with optional random jitter
+ * (`0..1`) and ends early when `signal` aborts. Returns the last response,
+ * blocked or not, so the caller decides what a block that persists means.
  */
-export async function retryCloudflareBlock(send, { retries = 0, delayMs = 0, signal } = {}) {
+export async function retryCloudflareBlock(send, { retries = 0, delayMs = 0, jitter = 0, random = Math.random, signal } = {}) {
   for (let attempt = 0; ; attempt++) {
     const response = await send()
     if (attempt >= retries || !isCloudflareBlock(response.status, response.headers)) return response
     await response.body?.cancel()
-    if (delayMs > 0) await sleep(delayMs * (attempt + 1), undefined, { signal })
+    const base = delayMs * (attempt + 1)
+    const wait = base > 0 ? base * (1 + Math.max(0, jitter) * random()) : 0
+    if (wait > 0) await sleep(wait, undefined, { signal })
     else signal?.throwIfAborted()
   }
 }
@@ -178,7 +240,8 @@ export function curlFetch(url, { method = 'GET', headers, body, signal } = {}) {
     } catch (error) {
       return reject(error)
     }
-    const args = ['-sS', '--http1.1', '--no-buffer', '--proto', '=https', ...curlTlsArgs(), '-D', '-', '-X', method, '-H', `@${headerFile.file}`]
+    const wire = wireArgsFor(curlVersion, bin)
+    const args = ['-sS', '--no-buffer', '--proto', '=https', ...wire, '-D', '-', '-X', method, '-H', `@${headerFile.file}`]
     if (userAgent) args.push('-A', userAgent)
     if (body != null) args.push('--data-binary', '@-')
     args.push(url)

@@ -67,6 +67,19 @@ export const cloudflareRetries = Math.max(0, Number(process.env.VENICE_WEB_CF_RE
 export const cloudflareRetryDelayMs = Math.max(0, Number(process.env.VENICE_WEB_CF_RETRY_DELAY ?? 750) || 0)
 
 /**
+ * Fraction of the retry pause that is random (0..1). A fixed pause can line up
+ * with the periodic rule that blocked the request; a jittered one does not.
+ */
+export const cloudflareRetryJitter = Math.min(1, Math.max(0, Number(process.env.VENICE_WEB_CF_RETRY_JITTER ?? 0.5) || 0))
+
+/**
+ * Minimum gap between two upstream requests (ms). Bursts lower the reputation
+ * of an IP, and that reputation is what Cloudflare's transient blocks are made
+ * of. `0` disables pacing.
+ */
+export const upstreamMinIntervalMs = Math.max(0, Number(process.env.VENICE_WEB_MIN_INTERVAL ?? 0) || 0)
+
+/**
  * The judge: a second model call that decides whether a reply without tool
  * calls may end the turn (see emulate.mjs `buildJudgeRequest`). `VENICE_WEB_JUDGE=0`
  * turns it off; `VENICE_WEB_JUDGE_MODEL` picks the model (an empty value means the
