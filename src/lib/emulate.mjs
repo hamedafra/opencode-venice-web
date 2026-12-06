@@ -1203,6 +1203,36 @@ export function parseToolReply(text) {
  * @param {{ tool_calls: object[]|null, problems?: string[] }} message
  * @param {Map<string, object>} schemas tool name -> JSON schema of its parameters
  */
+const SINGLETON_TOOLS = new Set(['askuserquestion', 'question'])
+
+/**
+ * Removes duplicate tool calls emitted when a model concatenates multiple JSON
+ * envelopes in one reply: exact `(name, arguments)` duplicates are dropped, and
+ * interactive user-question tools (`AskUserQuestion`, `question`) are capped at
+ * a single call (keeping the last, most refined version) so the UI never loops
+ * through repeated question popups.
+ */
+export function dedupeCalls(calls) {
+  if (!Array.isArray(calls) || calls.length <= 1) return calls
+  const seenExact = new Set()
+  const deduped = []
+  let lastSingleton = null
+  for (const call of calls) {
+    const name = call?.function?.name ?? ''
+    const lower = name.toLowerCase()
+    if (SINGLETON_TOOLS.has(lower)) {
+      lastSingleton = call
+      continue
+    }
+    const key = `${name}\0${call?.function?.arguments ?? ''}`
+    if (seenExact.has(key)) continue
+    seenExact.add(key)
+    deduped.push(call)
+  }
+  if (lastSingleton) deduped.push(lastSingleton)
+  return deduped
+}
+
 export function inspectCalls(message, schemas) {
   message.problems = []
   const renames = []
@@ -1234,6 +1264,7 @@ export function inspectCalls(message, schemas) {
     const missing = required.filter((key) => !(key in args))
     if (missing.length) message.problems.push(`${name}: missing required argument ${missing.map((key) => `"${key}"`).join(', ')}`)
   }
+  message.tool_calls = dedupeCalls(message.tool_calls)
   return renames
 }
 

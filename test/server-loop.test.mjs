@@ -5,6 +5,7 @@ import {
   DROPPED_NATIVE_REMINDER,
   EMPTY_MARKER,
   NATIVE_CALL_REMINDER,
+  dedupeCalls,
   parseNativeCalls,
   preferAnswer,
   serverLoopMessage,
@@ -182,4 +183,19 @@ test('toVeniceRequest drops bare "(empty reply)" assistant placeholders from his
   })
   const roles = mapped.request.messages.map((m) => m.role)
   assert.deepEqual(roles, ['user', 'user'])
+})
+
+test('dedupeCalls collapses repeated AskUserQuestion calls to one and drops exact duplicates', () => {
+  const calls = [
+    { id: '1', type: 'function', function: { name: 'AskUserQuestion', arguments: '{"q":"v1"}' } },
+    { id: '2', type: 'function', function: { name: 'Read', arguments: '{"path":"a"}' } },
+    { id: '3', type: 'function', function: { name: 'Read', arguments: '{"path":"a"}' } },
+    { id: '4', type: 'function', function: { name: 'AskUserQuestion', arguments: '{"q":"v2"}' } },
+    { id: '5', type: 'function', function: { name: 'AskUserQuestion', arguments: '{"q":"v3"}' } },
+  ]
+  const out = dedupeCalls(calls)
+  assert.equal(out.length, 2)
+  assert.equal(out[0].function.name, 'Read')
+  assert.equal(out[1].function.name, 'AskUserQuestion')
+  assert.equal(out[1].function.arguments, '{"q":"v3"}')
 })
