@@ -5,8 +5,8 @@
  */
 export const MODELS = {
   // --- Free models (usesCredits: false) ---
-  "z-ai-glm-5-3-flash": { name: "GLM 5.3 Flash (web)", context: 1048576, output: 131072, reasoning: true, vision: true, credit: false },
   "deepseek-v4-1-flash": { name: "DeepSeek V4.1 Flash (1017) (web)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: false },
+  "z-ai-glm-5-3-flash": { name: "GLM 5.3 Flash (web)", context: 1048576, output: 131072, reasoning: true, vision: true, credit: false },
   "deepseek-v4-1-flash-uncensored": { name: "DeepSeek V4.1 Flash Uncensored (web)", context: 524288, output: 131072, reasoning: true, vision: true, credit: false },
   "zai-org-glm-5.2": { name: "GLM 5.2 (web)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: false },
   "olafangensan-glm-4.7-flash-heretic": { name: "GLM 4.7 Flash Heretic (web)", context: 200000, output: 24000, reasoning: true, vision: true, credit: false },
@@ -133,7 +133,7 @@ export const MODELS = {
 }
 
 /** Default model, used by the installer and `sync --default`. */
-export const DEFAULT_MODEL = 'z-ai-glm-5-3-flash'
+export const DEFAULT_MODEL = 'deepseek-v4-1-flash'
 
 /** Cheap model for titles/summaries. */
 export const DEFAULT_SMALL_MODEL = 'qwen3-5-35b-a3b'
