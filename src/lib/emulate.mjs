@@ -29,6 +29,7 @@ import { repairJsonControlChars } from './sanitize.mjs'
  * language.
  */
 export const TOOL_PROMPT = `You are connected to an external agent that executes tools on the user's computer. These tools ARE called directly by name in \`tool_calls\` (not inside \`execute\`); they are NOT Venice server tools.
+NEVER use native/built-in function calling or tool-call tags (they are stripped by the transport and arrive empty); write tool calls ONLY as plain text inside the JSON object below.
 Return ONLY one valid JSON object, without markdown fences and without any text outside JSON, with this exact shape:
 {"content":"text for the user, or an empty string","status":"continue","tool_calls":[{"name":"exact tool name","arguments":{}}]}
 "status" is required and is one of:
@@ -113,6 +114,14 @@ export const RESULT_REMINDER =
 export const NATIVE_CALL_REMINDER =
   'your tools work. Do not use built-in function calling or any native tool-call syntax: the ONLY way to call a tool is the "tool_calls" array of your JSON reply. Ignore any earlier "Tool not found" message and call the tool you need now in tool_calls with "status":"continue".'
 
+/**
+ * Sent when `/api/inference/chat` returned reasoning but zero content bytes:
+ * the model emitted a native function call after thinking and the plain-chat
+ * transport silently dropped it.
+ */
+export const DROPPED_NATIVE_REMINDER =
+  'your last reply used native function calling, which the transport stripped so it arrived completely empty. Do NOT use native function calling or tool-call tags: write your reply ONLY as one plain-text JSON object: {"content":"...","status":"continue","tool_calls":[{"name":"...","arguments":{...}}]}'
+
 /** A reply cut off because Venice was looping on native tool calls. */
 export function serverLoopMessage() {
   return { content: '', tool_calls: null, sawEnvelope: false, serverLoop: true }
@@ -153,8 +162,21 @@ export const EMPTY_MARKER = '(empty reply)'
  */
 export function shouldRetry({ message, lastRole, available = [], credit = false }) {
   if (message.serverLoop) return { retry: true, reason: 'venice tool loop', reminder: NATIVE_CALL_REMINDER }
+  if (message.droppedNativeCall) {
+    return {
+      retry: true,
+      reason: 'empty reply (dropped native call)',
+      reminder: DROPPED_NATIVE_REMINDER,
+      disableReasoning: true,
+    }
+  }
   if (isEmptyAnswer(message) && !message.brokenEnvelope) {
-    return { retry: true, reason: 'empty reply', reminder: EMPTY_RETRY_REMINDER }
+    return {
+      retry: true,
+      reason: 'empty reply',
+      reminder: EMPTY_RETRY_REMINDER,
+      ...(message.sawEnvelope ? {} : { disableReasoning: true }),
+    }
   }
   if (message.brokenEnvelope && !message.tool_calls) {
     return { retry: true, reason: 'unreadable envelope', reminder: BROKEN_ENVELOPE_REMINDER }
@@ -548,6 +570,9 @@ export function toVeniceRequest(body) {
       // The status is written back too (a turn with calls went on, one without
       // ended it), otherwise the model copies envelopes that have none.
       const calls = message.tool_calls ?? []
+      // Skip bare "(empty reply)" fallback placeholders from earlier turns so
+      // they do not poison the conversation and trigger repeated empty replies.
+      if (!calls.length && text.trim() === EMPTY_MARKER) continue
       content = JSON.stringify({
         content: text,
         status: calls.length ? 'continue' : 'done',

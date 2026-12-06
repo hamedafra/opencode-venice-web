@@ -1,7 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { collectPlainChatStream, collectStream } from '../src/lib/server.mjs'
-import { NATIVE_CALL_REMINDER, parseNativeCalls, preferAnswer, serverLoopMessage, shouldRetry, toPlainChatRequest } from '../src/lib/emulate.mjs'
+import {
+  DROPPED_NATIVE_REMINDER,
+  EMPTY_MARKER,
+  NATIVE_CALL_REMINDER,
+  parseNativeCalls,
+  preferAnswer,
+  serverLoopMessage,
+  shouldRetry,
+  toPlainChatRequest,
+  toVeniceRequest,
+} from '../src/lib/emulate.mjs'
 
 const sse = (events, { close = true } = {}) => {
   const text = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
@@ -138,4 +148,27 @@ test('shouldRetry skips redundant user-turn retry on credit models when status i
   const msg = { content: 'Done answer', status: 'done', tool_calls: null, sawEnvelope: true }
   assert.equal(shouldRetry({ message: msg, lastRole: 'user', credit: false }).retry, true)
   assert.equal(shouldRetry({ message: msg, lastRole: 'user', credit: true }).retry, false)
+})
+
+test('shouldRetry disables reasoning and uses dropped-native reminder on reasoning-only empty reply', () => {
+  const decision = shouldRetry({
+    message: { content: '', tool_calls: null, sawEnvelope: false, droppedNativeCall: true },
+    lastRole: 'tool',
+  })
+  assert.equal(decision.retry, true)
+  assert.equal(decision.disableReasoning, true)
+  assert.equal(decision.reminder, DROPPED_NATIVE_REMINDER)
+})
+
+test('toVeniceRequest drops bare "(empty reply)" assistant placeholders from history', () => {
+  const mapped = toVeniceRequest({
+    model: 'deepseek-v4-1-flash',
+    messages: [
+      { role: 'user', content: 'first' },
+      { role: 'assistant', content: EMPTY_MARKER },
+      { role: 'user', content: 'second' },
+    ],
+  })
+  const roles = mapped.request.messages.map((m) => m.role)
+  assert.deepEqual(roles, ['user', 'user'])
 })

@@ -424,6 +424,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
         return serverLoopMessage()
       }
       const parsed = parseToolReply(text)
+      if (!text.trim() && collected.reasoning.trim()) parsed.droppedNativeCall = true
       for (const rename of inspectCalls(parsed, mapping.toolSchemas)) log(`  ~ tool name ${rename}`)
       return parsed
     }
@@ -431,6 +432,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
     const last = [...(body.messages ?? [])].reverse().find((item) => item.role !== 'system' && item.role !== 'developer')
     let judged = 0
     let formatRetries = 0
+    const maxFormatRetries = isCredit ? 2 : 3
 
     for (;;) {
       let decision = shouldRetry({ message, lastRole: last?.role, available, credit: isCredit })
@@ -442,12 +444,14 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
         decision = judgeDecision(verdict?.verdict)
       }
       if (!decision.retry) break
-      if (!decision.reason.startsWith('judge:') && formatRetries++ >= 2) break
+      if (!decision.reason.startsWith('judge:') && formatRetries++ >= maxFormatRetries) break
 
-      log(`  ~ ${decision.reason}, retrying...`)
+      log(`  ~ ${decision.reason}, retrying${decision.disableReasoning ? ' (reasoning off)' : ''}...`)
       try {
         // the retry resends the same image parts, so their bytes go along again
-        const { response: retryResponse, mode: retryMode } = await sendChat(withRetryReminder(mapping.request, decision.reminder), {
+        let retryRequest = withRetryReminder(mapping.request, decision.reminder)
+        if (decision.disableReasoning) retryRequest = { ...retryRequest, reasoningMode: 'disabled' }
+        const { response: retryResponse, mode: retryMode } = await sendChat(retryRequest, {
           signal,
           images: mapping.images,
           temperature: body.temperature,
@@ -459,7 +463,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal, { mode = 'agen
           retryMode === 'plain'
             ? yield* collectPlainChatStream(retryResponse.body, mapping, chunk)
             : yield* collectStream(retryResponse.body, mapping, chunk, {
-                stopServerLoop: formatRetries < 2,
+                stopServerLoop: formatRetries < maxFormatRetries,
               })
         const retryMessage = read(retryState.text, retryState)
         if (preferAnswer(retryMessage, message, { replaceAnswer: decision.replaceAnswer })) {
