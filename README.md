@@ -100,7 +100,15 @@ Only models the web catalogue marks as free (`usesCredits: false`) are exposed -
 
 All of them take images: each one read a test picture correctly through this proxy, so the sync marks them with image input and OpenCode lets you attach pictures. Rerun `venice-web-sync` after updating if OpenCode says a model does not support images.
 
-The catalogue lives in [`src/lib/models.mjs`](src/lib/models.mjs); edit it and rerun `venice-web-sync` if Venice adds models. If the web catalogue ships a model you want, run `GET /v1/models` (or `venice-web-doctor`) after adding it to verify it is reachable.
+The catalogue lives in [`src/lib/models.mjs`](src/lib/models.mjs) (free models sorted strongest-first, followed by optional credit models in a separate `Venice Web - Credit` provider). Whenever Venice releases new models, refresh the catalogue and re-sync OpenCode automatically:
+
+```sh
+node src/update-models.mjs && node src/sync.mjs
+# preview changes without writing:
+node src/update-models.mjs --dry-run
+```
+
+Then restart the proxy (and restart OpenCode) to pick up the new models.
 
 ---
 
@@ -141,6 +149,7 @@ curl -s 127.0.0.1:3456/v1/images/edits -F image=@photo.png -F 'prompt=make the s
 | `node src/sync.mjs` | add/update the OpenCode provider |
 | `node src/sync.mjs --default` | also set `model` and `small_model` |
 | `node src/sync.mjs --remove` | remove the provider again |
+| `node src/update-models.mjs` | fetch the live Venice catalogue (free models sorted strongest-first) and update `src/lib/models.mjs` |
 | `node src/doctor.mjs` | diagnose node/session/proxy/config |
 | `npm test` | unit tests for the parser and translator |
 | `node test/smoke.mjs` | end-to-end smoke test against a running proxy |

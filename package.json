@@ -34,6 +34,7 @@
     "start": "node ./src/proxy.mjs",
     "login": "node ./src/login.mjs",
     "sync": "node ./src/sync.mjs",
+    "update-models": "node ./src/update-models.mjs",
     "doctor": "node ./src/doctor.mjs",
     "test": "node --test",
     "test:smoke": "node test/smoke.mjs",

@@ -1,35 +1,37 @@
 /**
  * All active text models from venice.ai web catalogue:
- * - Free models first (`credit: false`, no credits spent on web/Pro plan)
+ * - Free models first (`credit: false`, sorted strongest-first, no credits spent on web/Pro plan)
  * - Paid credit models next (`credit: true`, labeled `(credit)`)
+ *
+ * Refresh anytime with: `node src/update-models.mjs`
  */
 export const MODELS = {
-  // --- Free models (usesCredits: false) ---
+  // --- Free models (usesCredits: false), strongest first ---
   "deepseek-v4-1-flash": { name: "DeepSeek V4.1 Flash (1017) (web)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: false },
   "z-ai-glm-5-3-flash": { name: "GLM 5.3 Flash (web)", context: 1048576, output: 131072, reasoning: true, vision: true, credit: false },
-  "deepseek-v4-1-flash-uncensored": { name: "DeepSeek V4.1 Flash Uncensored (web)", context: 524288, output: 131072, reasoning: true, vision: true, credit: false },
   "zai-org-glm-5.2": { name: "GLM 5.2 (web)", context: 1000000, output: 131072, reasoning: true, vision: true, credit: false },
-  "olafangensan-glm-4.7-flash-heretic": { name: "GLM 4.7 Flash Heretic (web)", context: 200000, output: 24000, reasoning: true, vision: true, credit: false },
-  "zai-org-glm-4.7-app": { name: "GLM 4.7 (web)", context: 198000, output: 16384, reasoning: false, vision: true, credit: false },
-  "venice-uncensored-1-2": { name: "Venice Uncensored 1.2 (web)", context: 128000, output: 8192, reasoning: false, vision: true, credit: false },
-  "venice-uncensored-role-play": { name: "Venice Role Play Uncensored (web)", context: 128000, output: 4096, reasoning: false, vision: true, credit: false },
+  "nvidia-nemotron-3-ultra-550b-a55b": { name: "NVIDIA Nemotron 3 Ultra (web)", context: 256000, output: 32768, reasoning: true, vision: true, credit: false },
+  "deepseek-v4-1-flash-uncensored": { name: "DeepSeek V4.1 Flash Uncensored (web)", context: 524288, output: 131072, reasoning: true, vision: true, credit: false },
+  "qwen3-coder-480b-a35b-instruct-turbo": { name: "Qwen 3 Coder 480B Turbo (web)", context: 256000, output: 65536, reasoning: false, vision: true, credit: false },
+  "deepseek-ai-DeepSeek-V3.2": { name: "DeepSeek V3.2 (web)", context: 160000, output: 32768, reasoning: true, vision: true, credit: false },
   "qwen-3-8-27b": { name: "Qwen 3.8 27B (web)", context: 262144, output: 65536, reasoning: true, vision: true, credit: false },
   "qwen3-6-27b": { name: "Qwen 3.6 27B (web)", context: 256000, output: 65536, reasoning: true, vision: true, credit: false },
-  "qwen3-5-35b-a3b": { name: "Qwen 3.5 35B A3B (web)", context: 256000, output: 16384, reasoning: true, vision: true, credit: false },
   "qwen3-vl-235b-a22b": { name: "Qwen3 VL 235B (web)", context: 128000, output: 16384, reasoning: false, vision: true, credit: false },
-  "qwen3-coder-480b-a35b-instruct-turbo": { name: "Qwen 3 Coder 480B Turbo (web)", context: 256000, output: 65536, reasoning: false, vision: true, credit: false },
-  "google-gemma-4-26b-a4b-it": { name: "Google Gemma 4 26B A4B Instruct (web)", context: 256000, output: 8192, reasoning: true, vision: true, credit: false },
   "google-gemma-4-31b-it": { name: "Google Gemma 4 31B Instruct (web)", context: 256000, output: 16384, reasoning: true, vision: true, credit: false },
-  "deepseek-ai-DeepSeek-V3.2": { name: "DeepSeek V3.2 (web)", context: 160000, output: 32768, reasoning: true, vision: true, credit: false },
   "aion-labs-aion-3-0": { name: "Aion 3.0 (web)", context: 128000, output: 32768, reasoning: true, vision: true, credit: false },
-  "aion-labs-aion-3-0-mini": { name: "Aion 3.0 Mini (web)", context: 128000, output: 32768, reasoning: true, vision: true, credit: false },
+  "qwen3-5-35b-a3b": { name: "Qwen 3.5 35B A3B (web)", context: 256000, output: 16384, reasoning: true, vision: true, credit: false },
   "nvidia-nemotron-3-5-lightning-30b-a3b": { name: "NVIDIA Nemotron 3.5 Lightning 30B (web)", context: 262144, output: 32768, reasoning: true, vision: true, credit: false },
-  "e2ee-gemma-4-26b-a4b-uncensored-p": { name: "Gemma 4 26B A4B Uncensored TEE (web)", context: 64000, output: 4096, reasoning: false, vision: true, credit: false },
-  "e2ee-qwen-2-5-7b-p": { name: "Qwen 2.5 7B TEE (web)", context: 32000, output: 4096, reasoning: false, vision: true, credit: false },
-  "e2ee-qwen3-vl-30b-a3b-p": { name: "Qwen3 VL 30B A3B TEE (web)", context: 128000, output: 4096, reasoning: false, vision: true, credit: false },
-  "e2ee-qwen3-6-35b-a3b": { name: "Qwen 3.6 35B A3B FP8 TEE (web)", context: 32000, output: 4096, reasoning: true, vision: true, credit: false },
+  "google-gemma-4-26b-a4b-it": { name: "Google Gemma 4 26B A4B Instruct (web)", context: 256000, output: 8192, reasoning: true, vision: true, credit: false },
+  "olafangensan-glm-4.7-flash-heretic": { name: "GLM 4.7 Flash Heretic (web)", context: 200000, output: 24000, reasoning: true, vision: true, credit: false },
+  "zai-org-glm-4.7-app": { name: "GLM 4.7 (web)", context: 198000, output: 16384, reasoning: false, vision: true, credit: false },
   "e2ee-qwen3-8-27b": { name: "Qwen 3.8 27B TEE (web)", context: 262144, output: 8192, reasoning: true, vision: true, credit: false },
-  "nvidia-nemotron-3-ultra-550b-a55b": { name: "NVIDIA Nemotron 3 Ultra (web)", context: 256000, output: 32768, reasoning: true, vision: true, credit: false },
+  "e2ee-qwen3-6-35b-a3b": { name: "Qwen 3.6 35B A3B FP8 TEE (web)", context: 32000, output: 4096, reasoning: true, vision: true, credit: false },
+  "aion-labs-aion-3-0-mini": { name: "Aion 3.0 Mini (web)", context: 128000, output: 32768, reasoning: true, vision: true, credit: false },
+  "e2ee-qwen3-vl-30b-a3b-p": { name: "Qwen3 VL 30B A3B TEE (web)", context: 128000, output: 4096, reasoning: false, vision: true, credit: false },
+  "e2ee-gemma-4-26b-a4b-uncensored-p": { name: "Gemma 4 26B A4B Uncensored TEE (web)", context: 64000, output: 4096, reasoning: false, vision: true, credit: false },
+  "venice-uncensored-1-2": { name: "Venice Uncensored 1.2 (web)", context: 128000, output: 8192, reasoning: false, vision: true, credit: false },
+  "venice-uncensored-role-play": { name: "Venice Role Play Uncensored (web)", context: 128000, output: 4096, reasoning: false, vision: true, credit: false },
+  "e2ee-qwen-2-5-7b-p": { name: "Qwen 2.5 7B TEE (web)", context: 32000, output: 4096, reasoning: false, vision: true, credit: false },
   "deepseek-v4-1-flash-free": { name: "DeepSeek V4.1 Flash Uncensored Legacy (web)", context: 524288, output: 131072, reasoning: true, vision: true, credit: false },
 
   // --- Credit models (usesCredits: true) ---
@@ -133,10 +135,10 @@ export const MODELS = {
 }
 
 /** Default model, used by the installer and `sync --default`. */
-export const DEFAULT_MODEL = 'deepseek-v4-1-flash'
+export const DEFAULT_MODEL = "deepseek-v4-1-flash"
 
 /** Cheap model for titles/summaries. */
-export const DEFAULT_SMALL_MODEL = 'qwen3-5-35b-a3b'
+export const DEFAULT_SMALL_MODEL = "qwen3-5-35b-a3b"
 
 export const modelIds = Object.keys(MODELS)
 
